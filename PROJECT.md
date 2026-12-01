@@ -1,4 +1,4 @@
-# AuthDesk Technical Specification (`v0.2.0`)
+# AuthDesk Technical Specification (`v0.3.0`)
 
 ## 1. System Overview & Trust Boundaries
 
@@ -15,8 +15,8 @@ AuthDesk (`com.rod.authdesk`) is an offline Linux desktop TOTP authenticator bui
   - Incoming `password`, `pin`, `uris_text`, and `credential` `String` arguments in Tauri command handlers (including both `current_password` and `new_password` in `set_master_password`) and `unlock_*`/`set_*` paths are wiped via `zeroize::Zeroize` (`zeroize` v1.8.1).
   - `export_vault_qr_batches` returns plaintext Google Authenticator `otpauth-migration://` QR SVGs (`<= 10` accounts/batch) only when the vault is unlocked, `confirmed_warning == true`, and caller re-authentication succeeds (Master Password when `!passwordless`, 6-digit PIN when `passwordless && pin_enabled` under the 5-attempt lockout, or warning-only when `passwordless && !pin_enabled`), rejecting empty vaults cleanly. The frontend renders SVGs via `<img src="data:image/svg+xml;utf8,..." />` (without `dangerouslySetInnerHTML`) and clears exported batches and credentials on close, `Escape`, tab switch, vault lock, or unmount.
 - **State Persistence Split**:
-  - **Backend (`AppState` + `vault.enc` + Secret Service)**: Owns encrypted accounts, cryptographic unlock state (`RwLock<Option<MasterKey>>`), ephemeral import staging (`staged_import: RwLock<Vec<Account>>`), PIN failed attempt counter (`AtomicU32`), and runtime window state (`RwLock<WindowSettingsDto>`, with `hide_on_copy` defaulting to `true`).
-  - **Frontend (`localStorage`)**: Persists UI preferences (`authdesk_theme`, `authdesk_lang`, `authdesk_window_settings`, `authdesk_hide_on_copy`, `authdesk_autolock_ms`, `authdesk_clipboard_ms`, `authdesk_mask_codes`, `authdesk_global_shortcut`) and pushes stored window settings and `authdesk_global_shortcut` (`toggle_global_shortcut`) to Rust on startup (`src/App.tsx`).
+  - **Backend (`AppState` + `vault.enc` + `settings.json` + Secret Service)**: Owns encrypted accounts (`vault.enc`), persistent application settings (`$XDG_CONFIG_HOME/authdesk/settings.json`, `0600`/`0700` atomic writes via `get_app_settings` / `update_app_settings`), cryptographic unlock state (`RwLock<Option<MasterKey>>`), ephemeral import staging (`staged_import: RwLock<Vec<Account>>`), PIN failed attempt counter (`AtomicU32`), and runtime window state (`RwLock<WindowSettingsDto>`).
+  - **Frontend (`src/`)**: Performs one-time migration of legacy `localStorage` preference keys into Rust `settings.json` and syncs UI state with backend DTOs.
 
 ---
 
@@ -79,19 +79,19 @@ OS Keyring integration uses `keyring` v3 (`sync-secret-service`, `crypto-rust`) 
 
 ---
 
-## 3. Window Management & Desktop Integration
+## 3. Window Management, Desktop Integration & Flatpak (`v0.3.0`)
 
 - **Dual Window Modes (`WindowSettingsDto`)**:
-  - `"popup"` (default; normalizes legacy `"floating"` and `"tray-popup"`): Undecorated (`decorations: false`), hidden from taskbar (`skipTaskbar: true`), fixed `420x560` logical dimensions (`set_resizable(false)`).
-  - `"normal"` (normalizes `"taskbar"`): Undecorated (`decorations: false`), shown in taskbar (`skipTaskbar: false`), defaults to fixed `420x560` unless `resizable: true` is enabled in Settings (which preserves resized logical dimensions >= `420x560`).
+  - `"popup"` (default; normalizes legacy `"floating"` and `"tray-popup"`): Undecorated (`decorations: false`), configurable taskbar visibility (`show_in_taskbar_in_popup`, default `false`), and fixed logical size presets via `popup_size` (`"compact"` `380x500`, `"medium"` `440x580` default, `"large"` `520x660`).
+  - `"normal"` (normalizes `"taskbar"`): Shown in taskbar (`skipTaskbar: false`), configurable native decorations (`normal_decorations`, default `true`), resizable (`resizable: true` default), and persisted logical dimensions (`normal_width` default `640`, clamped `420..=1600`; `normal_height` default `680`, clamped `520..=1200`) with `reset_normal_window_size`.
 - **Active-Monitor Positioning & Wayland Fallback**:
   - On X11, `position_popup_window` selects the monitor containing the click/cursor coordinates and places the window within `monitor.work_area()` (`top-right`, `bottom-right`, `center`, or anchored near tray click coordinates).
-  - Wayland detection (`is_wayland` / `detect_wayland` via `WAYLAND_DISPLAY` and `XDG_SESSION_TYPE`) falls back to `win.center()` and displays a Wayland notice banner in Settings -> Window.
-- **Startup, Single Instance & System Tray**:
-  - Launching `authdesk` shows the palette window immediately unless `--hidden` is passed (configured on `tauri_plugin_autostart`).
+  - Wayland detection (`is_wayland` / `detect_wayland` via `WAYLAND_DISPLAY` and `XDG_SESSION_TYPE`) falls back to `win.center()` and surfaces the `flatpak run com.rod.authdesk --toggle` / `authdesk --toggle` command for compositor-managed shortcuts.
+- **Startup, Single Instance, System Tray & Flatpak Sandbox**:
+  - Launching `authdesk` shows the palette window immediately unless `--hidden` is passed (`start_hidden` via `org.freedesktop.portal.Background` in Flatpak or XDG autostart on host).
   - `tauri_plugin_single_instance` handles secondary launches (`--toggle` calls `toggle_palette_window`; normal launch shows and focuses).
-  - AppIndicator/SNI tray (`"Mostrar AuthDesk"`, `"Bloquear"`, `"Salir"`) syncs `"Bloquear"` enabled state with `can_lock_vault()`.
-  - Global `Ctrl+Alt+A` shortcut (`src-tauri/src/shortcut.rs`) toggles the palette window and propagates OS shortcut errors through `toggle_global_shortcut`.
+  - `enableGTKAppId: true` in `src-tauri/tauri.conf.json` paired with `StartupWMClass=com.rod.authdesk` in `packaging/flatpak/com.rod.authdesk.desktop` ensures KDE Wayland taskbar icons resolve to `com.rod.authdesk` (PNG `32`/`128`/`256`/`512` + scalable SVG).
+  - Hardened Flatpak permissions (`packaging/flatpak/build-flatpak.sh`, `packaging/flatpak/com.rod.authdesk.yml`): zero network (`--share=network` omitted) and zero host/home filesystem access (`--filesystem=home`/`host` omitted), granting only `--share=ipc`, `--socket=wayland`, `--socket=fallback-x11`, `--device=dri`, session bus `--talk-name` (`org.freedesktop.secrets`, `org.kde.StatusNotifierWatcher`, `org.freedesktop.portal.Background`, `org.freedesktop.ScreenSaver`, `org.kde.screensaver`), system bus `--system-talk-name=org.freedesktop.login1`, and `--env=LD_LIBRARY_PATH=/app/lib` for bundled Ayatana/dbusmenu libraries.
 
 ---
 
@@ -249,6 +249,12 @@ pub struct ExportQrResultDto {
 }
 ```
 
+### v0.2.0 / v0.3.0 Command & Packaging Extensions
+
+Beyond the baseline 35-command M6 table above:
+- **Settings, Security & Backup Commands (`v0.2.0`+)**: `get_app_settings`, `update_app_settings`, `set_suppress_auto_hide`, `report_activity`, `copy_code_secure`, `get_autostart_status`, `set_autostart`, `get_shortcut_status`, `export_encrypted_backup`, `import_encrypted_backup`, `reset_vault`.
+- **v0.3.0 Window, Organization & Universal Import Commands**: `toggle_window_mode`, `minimize_window`, `reset_normal_window_size`, `toggle_favorite`, `set_account_category`, `stage_import_files` (supporting PNG/JPEG/WEBP QR, Google Auth URI/protobuf, Aegis, 2FAS, Bitwarden JSON/CSV, Ente Auth TXT, generic JSON/CSV, and Microsoft Authenticator password-only CSV detection).
+
 ---
 
 ## 5. Code Layout
@@ -285,6 +291,11 @@ pub struct ExportQrResultDto {
   - `src-tauri/src/storage/` — `vault_file.rs` (`VaultEnvelope`, `VaultPayload`, schema validator), `atomic.rs` (`default_vault_path`, temp+`fsync`+rename+`.bak`, `0600`/`0700` enforcement)
   - `src-tauri/src/vault/` — `mod.rs`, `types.rs` (public re-exports of `MasterKey` and `DerivedKek`)
   - `src-tauri/tests/` — Local Rust adversarial integration test suites (`adversarial_{account,empirical_challenge_m3,passwordless,pin,pin_bitflip,totp,vault}_challenge.rs`, `probe_keyring.rs`)
+- **`packaging/flatpak/` (Offline Hardened Flatpak Packaging)**:
+  - `packaging/flatpak/com.rod.authdesk.desktop` — Desktop entry (`StartupWMClass=com.rod.authdesk`, `[Desktop Action Toggle]`)
+  - `packaging/flatpak/com.rod.authdesk.metainfo.xml` — AppStream metadata (`0.2.0` & `0.3.0` releases, EN/ES)
+  - `packaging/flatpak/com.rod.authdesk.yml` — Flatpak Builder manifest (`org.gnome.Platform//51`, hardened offline permissions)
+  - `packaging/flatpak/build-flatpak.sh` — Precompiled binary + Ayatana/dbusmenu bundler producing `dist-flatpak/AuthDesk-0.3.0-<arch>.flatpak`
 - **`.github/workflows/` (CI & Release Automation)**:
   - `.github/workflows/ci.yml` — Push (`main`, `master`) and PR checks on `ubuntu-24.04` (`npm ci`, `npx tsc --noEmit`, `npm run build`, `cargo test`, `cargo check --release`)
   - `.github/workflows/release.yml` — Tag push (`v*`) and `workflow_dispatch` Linux bundle builder (`.deb`, `.rpm`, `.AppImage`, standalone `authdesk` binary, `SHA256SUMS` attached to GitHub Release)
@@ -303,4 +314,4 @@ pub struct ExportQrResultDto {
 - [x] **Milestone 7 — Hardening & CI/CD Release Packaging**: `WindowSettingsDto::default().hide_on_copy = true`, `env_logger` removed, dead Unix-socket legacy code/tests removed, OS global shortcut error propagation (`Result<(), String>`), and `.github/workflows/ci.yml` + `.github/workflows/release.yml`.
 - [ ] **Milestone 8 — Windows Multiplatform & Extended Linux Packaging (Multiplataforma Windows y Empaquetado Linux Extendido)**:
   - Native Windows desktop support: WebView2 runtime, `.msi` / NSIS `.exe` installers, tray/autostart/global shortcut support, `%APPDATA%` vault path resolution, and `windows-latest` CI matrix.
-  - Extended Linux packaging: Flatpak manifest (`org.authdesk.AuthDesk`), Snap (`snapcraft.yaml`), Arch Linux AUR (`PKGBUILD` / `authdesk-bin`), and Nix Flake (`flake.nix`).
+  - Extended Linux packaging: Flatpak (`com.rod.authdesk` offline bundle & manifest), Snap (`snapcraft.yaml`), Arch Linux AUR (`PKGBUILD` / `authdesk-bin`), and Nix Flake (`flake.nix`).

@@ -5,7 +5,7 @@ import { AccountCodeDto, Language } from "../types";
 import { es } from "../i18n/es";
 import { en } from "../i18n/en";
 import { validateBase32, parseOtpAuthUri } from "../utils/base32";
-import { IconClose, IconEye, IconEyeOff, IconArrowDown, IconArrowUp, IconQrCode } from "./Icons";
+import { IconClose, IconEye, IconEyeOff, IconArrowDown, IconArrowUp, IconQrCode, IconStar } from "./Icons";
 
 interface AccountFormModalProps {
   isOpen: boolean;
@@ -33,6 +33,8 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
   const [issuer, setIssuer] = useState("");
   const [accountName, setAccountName] = useState("");
   const [secret, setSecret] = useState("");
+  const [category, setCategory] = useState("");
+  const [favorite, setFavorite] = useState(false);
   const [showSecret, setShowSecret] = useState(false);
   const [algorithm, setAlgorithm] = useState("SHA1");
   const [digits, setDigits] = useState(6);
@@ -48,6 +50,8 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
         setIssuer(account.issuer);
         setAccountName(account.account);
         setSecret("");
+        setCategory(account.category ?? "");
+        setFavorite(Boolean(account.favorite));
         setAlgorithm(account.algorithm || "SHA1");
         setDigits(account.digits || 6);
         setPeriod(account.period || 30);
@@ -60,6 +64,8 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
         setIssuer("");
         setAccountName("");
         setSecret("");
+        setCategory("");
+        setFavorite(false);
         setAlgorithm("SHA1");
         setDigits(6);
         setPeriod(30);
@@ -158,6 +164,8 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
       return;
     }
 
+    const normalizedCategory = category.trim().slice(0, 32);
+
     setLoading(true);
     try {
       if (mode === "add") {
@@ -169,6 +177,8 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
             algorithm,
             digits: Number(digits),
             period: Number(period),
+            favorite,
+            category: normalizedCategory ? normalizedCategory : null,
           },
         });
       } else if (account) {
@@ -181,6 +191,8 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
             algorithm,
             digits: Number(digits),
             period: Number(period),
+            favorite,
+            category: normalizedCategory,
           },
         });
       }
@@ -335,6 +347,46 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
               </div>
             )}
           </div>
+
+          <div className="form-field-row">
+            <label className="form-label">{t.categoryLabel}</label>
+            <input
+              type="text"
+              maxLength={32}
+              className="form-input"
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              placeholder={t.categoryPlaceholder}
+              disabled={loading}
+            />
+            <div className="category-preset-row">
+              {t.categoryPresets.map((preset) => {
+                const active = category.trim().toLowerCase() === preset.toLowerCase();
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`category-preset-chip ${active ? "active" : ""}`}
+                    onClick={() => setCategory(active ? "" : preset)}
+                    disabled={loading}
+                  >
+                    {preset}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <label className="favorite-form-toggle">
+            <input
+              type="checkbox"
+              checked={favorite}
+              onChange={(e) => setFavorite(e.target.checked)}
+              disabled={loading}
+            />
+            <IconStar size={14} filled={favorite} />
+            <span>{t.favoriteCheckboxLabel}</span>
+          </label>
 
           <div>
             <button

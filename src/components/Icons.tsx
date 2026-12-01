@@ -27,6 +27,12 @@ import {
   QrCode,
   ChevronLeft,
   ChevronRight,
+  Copy,
+  Star,
+  Minimize2,
+  Maximize2,
+  PanelTop,
+  ClipboardPaste,
 } from "lucide-react";
 
 export interface IconProps {
@@ -138,3 +144,35 @@ export const IconChevronRight: React.FC<IconProps> = ({ size = 16, className = "
   <ChevronRight size={size} strokeWidth={1.75} className={className} />
 );
 
+export const IconCopy: React.FC<IconProps> = ({ size = 16, className = "" }) => (
+  <Copy size={size} strokeWidth={1.75} className={className} />
+);
+
+export const IconStar: React.FC<IconProps & { filled?: boolean }> = ({
+  size = 16,
+  className = "",
+  filled = false,
+}) => (
+  <Star
+    size={size}
+    strokeWidth={1.75}
+    fill={filled ? "currentColor" : "none"}
+    className={className}
+  />
+);
+
+export const IconMinimize: React.FC<IconProps> = ({ size = 16, className = "" }) => (
+  <Minimize2 size={size} strokeWidth={1.75} className={className} />
+);
+
+export const IconMaximize: React.FC<IconProps> = ({ size = 16, className = "" }) => (
+  <Maximize2 size={size} strokeWidth={1.75} className={className} />
+);
+
+export const IconPanelTop: React.FC<IconProps> = ({ size = 16, className = "" }) => (
+  <PanelTop size={size} strokeWidth={1.75} className={className} />
+);
+
+export const IconClipboardPaste: React.FC<IconProps> = ({ size = 16, className = "" }) => (
+  <ClipboardPaste size={size} strokeWidth={1.75} className={className} />
+);

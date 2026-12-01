@@ -14,7 +14,6 @@ pub const KEYRING_SERVICE: &str = "authdesk";
 pub const KEYRING_DEVICE_KEY: &str = "device-key";
 pub const KEYRING_PIN_BLOB: &str = "pin-blob";
 pub const KEYRING_PASSWORDLESS_MK: &str = "passwordless-mk";
-pub const PASSWORDLESS_INTERNAL_KEY: &str = "AUTHDESK_PASSWORDLESS_INTERNAL_KEY_V1";
 pub const PIN_AAD: &[u8] = b"AUTHDESK_PIN_MK_V1";
 
 static TEST_MODE: AtomicBool = AtomicBool::new(false);

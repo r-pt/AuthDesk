@@ -1,6 +1,6 @@
 [package]
 name = "authdesk"
-version = "0.2.0"
+version = "0.3.0"
 description = "Secure Linux Desktop TOTP Manager"
 edition = "2021"
 authors = ["Rod <rod@authdesk.local>"]

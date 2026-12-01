@@ -1,5 +1,6 @@
 // [ENC-ROT13::ecg|tnz|ebq]
 import React, { useState, useEffect, useRef, useMemo } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { useTotpCodes } from "../hooks/useTotpCodes";
 import { useClipboard } from "../hooks/useClipboard";
 import { AccountItem } from "./AccountItem";
@@ -8,6 +9,7 @@ import { DeleteConfirmModal } from "./DeleteConfirmModal";
 import { BrandLogo } from "./BrandLogo";
 import { DragBar } from "./DragBar";
 import { SettingsModal } from "./SettingsModal";
+import { SettingsFeedback, SettingsFeedbackBanner } from "./settings/SettingsFeedbackBanner";
 import {
   IconEye,
   IconEyeOff,
@@ -17,51 +19,88 @@ import {
   IconMoon,
   IconSun,
   IconCoffee,
+  IconMinimize,
+  IconMaximize,
+  IconPanelTop,
+  IconStar,
 } from "./Icons";
 import { getTranslation, Language } from "../i18n";
-import { ThemeMode, AccountCodeDto, SettingsTab } from "../types";
+import {
+  ThemeMode,
+  AccountCodeDto,
+  SettingsTab,
+  AppSettingsDto,
+  WindowMode,
+  DEFAULT_APP_SETTINGS,
+  normalizeWindowMode,
+} from "../types";
 
 export interface PaletteViewProps {
   theme?: ThemeMode;
   lang?: Language;
+  windowMode?: WindowMode;
+  normalDecorations?: boolean;
+  appSettings?: AppSettingsDto;
+  onUpdateSettings?: (next: AppSettingsDto) => Promise<AppSettingsDto>;
+  onSyncSettings?: (next: AppSettingsDto) => void;
+  onReloadSettings?: () => Promise<void>;
+  onToggleWindowMode?: () => void;
+  onMinimizeWindow?: () => void;
   pinAvailable?: boolean;
   pinEnabled?: boolean;
   onCycleTheme?: () => void;
-  onSelectTheme?: (theme: ThemeMode) => void;
-  onSelectLang?: (lang: Language) => void;
   onLock?: () => void;
   onVaultStatusChanged?: () => void;
+  onVaultReset?: (backupPath: string | null) => void;
 }
+
+type AccountFilter = "all" | "favorites" | string;
 
 export const PaletteView: React.FC<PaletteViewProps> = ({
   theme: propTheme,
   lang: propLang,
+  windowMode: propWindowMode,
+  appSettings,
+  onUpdateSettings,
+  onSyncSettings,
+  onReloadSettings,
+  onToggleWindowMode,
+  onMinimizeWindow,
   pinAvailable,
   pinEnabled,
   onCycleTheme,
-  onSelectTheme,
-  onSelectLang,
   onLock,
   onVaultStatusChanged,
+  onVaultReset,
 }) => {
   const [internalLang] = useState<Language>("es");
   const [internalTheme, setInternalTheme] = useState<ThemeMode>("dark");
-  const lang = propLang ?? internalLang;
-  const theme = propTheme ?? internalTheme;
+  const [internalSettings, setInternalSettings] = useState<AppSettingsDto>(DEFAULT_APP_SETTINGS);
+
+  const effectiveSettings = appSettings ?? internalSettings;
+  const lang = propLang ?? effectiveSettings.appearance.lang ?? internalLang;
+  const theme = propTheme ?? effectiveSettings.appearance.theme ?? internalTheme;
+  const windowMode = propWindowMode ?? normalizeWindowMode(effectiveSettings.window.mode);
+  const maskCodes = effectiveSettings.appearance.mask_codes;
 
   const [searchQuery, setSearchQuery] = useState("");
+  const [activeFilter, setActiveFilter] = useState<AccountFilter>("all");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [showSettings, setShowSettings] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("security");
-  const showSettingsRef = useRef(showSettings);
-  showSettingsRef.current = showSettings;
-  const [maskCodes, setMaskCodes] = useState<boolean>(() => {
-    return localStorage.getItem("authdesk_mask_codes") === "true";
-  });
+  const [actionFeedback, setActionFeedback] = useState<SettingsFeedback | null>(null);
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<AccountCodeDto | null>(null);
   const [deletingAccount, setDeletingAccount] = useState<AccountCodeDto | null>(null);
+
+  const isModalActive =
+    showSettings ||
+    isAddModalOpen ||
+    editingAccount !== null ||
+    deletingAccount !== null;
+  const isModalActiveRef = useRef(isModalActive);
+  isModalActiveRef.current = isModalActive;
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const listContainerRef = useRef<HTMLDivElement>(null);
@@ -70,11 +109,32 @@ export const PaletteView: React.FC<PaletteViewProps> = ({
   const { accounts, refresh } = useTotpCodes();
   const { copyCode } = useClipboard();
 
+  const handleUpdateSettings = async (next: AppSettingsDto): Promise<AppSettingsDto> => {
+    if (onUpdateSettings) {
+      return onUpdateSettings(next);
+    }
+    setInternalSettings(next);
+    return next;
+  };
+
+  const handleSyncSettings = (next: AppSettingsDto) => {
+    if (onSyncSettings) {
+      onSyncSettings(next);
+    } else {
+      setInternalSettings(next);
+    }
+  };
+
   const toggleMaskCodes = () => {
-    setMaskCodes((prev) => {
-      const next = !prev;
-      localStorage.setItem("authdesk_mask_codes", String(next));
-      return next;
+    const nextSettings: AppSettingsDto = {
+      ...effectiveSettings,
+      appearance: {
+        ...effectiveSettings.appearance,
+        mask_codes: !maskCodes,
+      },
+    };
+    void handleUpdateSettings(nextSettings).catch((err) => {
+      console.error("Failed to persist mask_codes", err);
     });
   };
 
@@ -87,23 +147,92 @@ export const PaletteView: React.FC<PaletteViewProps> = ({
     }
   };
 
+  useEffect(() => {
+    invoke("set_suppress_auto_hide", { suppressed: isModalActive }).catch(() => {});
+  }, [isModalActive]);
+
+  useEffect(() => {
+    return () => {
+      invoke("set_suppress_auto_hide", { suppressed: false }).catch(() => {});
+    };
+  }, []);
+
+  const hasFavorites = useMemo(
+    () => accounts.some((acc) => Boolean(acc.favorite)),
+    [accounts]
+  );
+
+  const categories = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const acc of accounts) {
+      const cat = acc.category?.trim();
+      if (cat && !seen.has(cat.toLowerCase())) {
+        seen.add(cat.toLowerCase());
+        list.push(cat);
+      }
+    }
+    return list;
+  }, [accounts]);
+
+  const showFilterBar = hasFavorites || categories.length > 0;
+
+  useEffect(() => {
+    if (activeFilter === "all") return;
+    if (activeFilter === "favorites") {
+      if (!hasFavorites) setActiveFilter("all");
+      return;
+    }
+    const stillExists = categories.some(
+      (cat) => cat.toLowerCase() === activeFilter.toLowerCase()
+    );
+    if (!stillExists) {
+      setActiveFilter("all");
+    }
+  }, [activeFilter, hasFavorites, categories]);
+
+  const sortedAccounts = useMemo(() => {
+    const favs: AccountCodeDto[] = [];
+    const rest: AccountCodeDto[] = [];
+    for (const acc of accounts) {
+      if (acc.favorite) {
+        favs.push(acc);
+      } else {
+        rest.push(acc);
+      }
+    }
+    return [...favs, ...rest];
+  }, [accounts]);
+
   const filteredAccounts = useMemo(() => {
+    let list = sortedAccounts;
+
+    if (activeFilter === "favorites") {
+      list = list.filter((acc) => Boolean(acc.favorite));
+    } else if (activeFilter !== "all") {
+      const target = activeFilter.toLowerCase();
+      list = list.filter((acc) => (acc.category?.trim().toLowerCase() ?? "") === target);
+    }
+
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return accounts;
-    return accounts.filter(
+    if (!q) return list;
+    return list.filter(
       (acc) =>
         acc.issuer.toLowerCase().includes(q) ||
-        acc.account.toLowerCase().includes(q)
+        acc.account.toLowerCase().includes(q) ||
+        (acc.category?.toLowerCase().includes(q) ?? false)
     );
-  }, [accounts, searchQuery]);
+  }, [sortedAccounts, activeFilter, searchQuery]);
+
+  const canReorder = !searchQuery.trim() && activeFilter === "all";
 
   useEffect(() => {
     setSelectedIndex(0);
-  }, [searchQuery]);
+  }, [searchQuery, activeFilter]);
 
   useEffect(() => {
     const handleFocus = () => {
-      if (showSettingsRef.current) {
+      if (isModalActiveRef.current) {
         return;
       }
       setSearchQuery("");
@@ -119,63 +248,62 @@ export const PaletteView: React.FC<PaletteViewProps> = ({
     return () => window.removeEventListener("focus", handleFocus);
   }, []);
 
-  const copyAndHide = async (code: string) => {
-    const hideOnCopy = localStorage.getItem("authdesk_hide_on_copy") !== "false";
-    if (!code) {
+  const hideWindow = async () => {
+    try {
+      await invoke("hide_window");
+    } catch {
       try {
-        const { invoke } = await import("@tauri-apps/api/core");
-        await invoke("hide_window");
-      } catch {
-        try {
-          const { getCurrentWindow } = await import("@tauri-apps/api/window");
-          await getCurrentWindow().hide();
-        } catch {}
-      }
+        const { getCurrentWindow } = await import("@tauri-apps/api/window");
+        await getCurrentWindow().hide();
+      } catch {}
+    }
+  };
+
+  const copyAndHide = async (code: string) => {
+    const hideOnCopy = effectiveSettings.window.hide_on_copy;
+    if (!code) {
+      await hideWindow();
       return;
     }
 
     await copyCode(code);
     if (hideOnCopy) {
-      try {
-        const { invoke } = await import("@tauri-apps/api/core");
-        await invoke("hide_window");
-      } catch {
-        try {
-          const { getCurrentWindow } = await import("@tauri-apps/api/window");
-          await getCurrentWindow().hide();
-        } catch {}
-      }
+      await hideWindow();
     }
   };
 
-  const isModalActive =
-    showSettings ||
-    isAddModalOpen ||
-    editingAccount !== null ||
-    deletingAccount !== null;
+  const handleToggleFavorite = async (accountId: string) => {
+    setActionFeedback(null);
+    try {
+      await invoke("toggle_favorite", { accountId });
+      await refresh();
+    } catch (err) {
+      setActionFeedback({ message: String(err), type: "error" });
+    }
+  };
 
   const handleMoveAccount = async (fromIndex: number, toIndex: number) => {
-    if (searchQuery.trim()) return;
+    if (!canReorder) return;
     if (
       fromIndex < 0 ||
       toIndex < 0 ||
-      fromIndex >= accounts.length ||
-      toIndex >= accounts.length
-    )
+      fromIndex >= filteredAccounts.length ||
+      toIndex >= filteredAccounts.length
+    ) {
       return;
+    }
 
-    const updated = [...accounts];
+    const updated = [...filteredAccounts];
     const [moved] = updated.splice(fromIndex, 1);
     updated.splice(toIndex, 0, moved);
     setSelectedIndex(toIndex);
 
     const accountIds = updated.map((a) => a.id);
     try {
-      const { invoke } = await import("@tauri-apps/api/core");
       await invoke("reorder_accounts", { accountIds });
       await refresh();
     } catch (err) {
-      console.error("Failed to reorder accounts", err);
+      setActionFeedback({ message: String(err), type: "error" });
     }
   };
 
@@ -201,16 +329,16 @@ export const PaletteView: React.FC<PaletteViewProps> = ({
 
       if (e.altKey && e.key === "ArrowUp") {
         e.preventDefault();
-        if (!searchQuery.trim() && selectedIndex > 0) {
-          handleMoveAccount(selectedIndex, selectedIndex - 1);
+        if (canReorder && selectedIndex > 0) {
+          void handleMoveAccount(selectedIndex, selectedIndex - 1);
         }
         return;
       }
 
       if (e.altKey && e.key === "ArrowDown") {
         e.preventDefault();
-        if (!searchQuery.trim() && selectedIndex < filteredAccounts.length - 1) {
-          handleMoveAccount(selectedIndex, selectedIndex + 1);
+        if (canReorder && selectedIndex < filteredAccounts.length - 1) {
+          void handleMoveAccount(selectedIndex, selectedIndex + 1);
         }
         return;
       }
@@ -240,7 +368,7 @@ export const PaletteView: React.FC<PaletteViewProps> = ({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [filteredAccounts, selectedIndex, isModalActive, searchQuery, accounts, onLock]);
+  }, [filteredAccounts, selectedIndex, isModalActive, canReorder, onLock, effectiveSettings.window.hide_on_copy]);
 
   useEffect(() => {
     if (!listContainerRef.current) return;
@@ -296,6 +424,28 @@ export const PaletteView: React.FC<PaletteViewProps> = ({
             <IconLock size={18} />
           </button>
         )}
+        {windowMode === "normal" && onMinimizeWindow && (
+          <button
+            type="button"
+            className="theme-toggle"
+            onClick={onMinimizeWindow}
+            title={t.minimizeWindow}
+            aria-label={t.minimizeWindow}
+          >
+            <IconMinimize size={16} />
+          </button>
+        )}
+        {onToggleWindowMode && (
+          <button
+            type="button"
+            className="theme-toggle"
+            onClick={onToggleWindowMode}
+            title={windowMode === "popup" ? t.switchToNormalMode : t.switchToPopupMode}
+            aria-label={windowMode === "popup" ? t.switchToNormalMode : t.switchToPopupMode}
+          >
+            {windowMode === "popup" ? <IconMaximize size={16} /> : <IconPanelTop size={16} />}
+          </button>
+        )}
         <button
           type="button"
           className="theme-toggle"
@@ -325,6 +475,57 @@ export const PaletteView: React.FC<PaletteViewProps> = ({
         </button>
       </div>
 
+      {showFilterBar && (
+        <div className="category-filter-bar" role="tablist" aria-label="Account filters">
+          <button
+            type="button"
+            className={`category-filter-pill ${activeFilter === "all" ? "active" : ""}`}
+            onClick={() => setActiveFilter("all")}
+          >
+            {t.filterAll}
+          </button>
+          {hasFavorites && (
+            <button
+              type="button"
+              className={`category-filter-pill ${activeFilter === "favorites" ? "active" : ""}`}
+              onClick={() =>
+                setActiveFilter((prev) => (prev === "favorites" ? "all" : "favorites"))
+              }
+              title={t.filterFavorites}
+            >
+              <IconStar size={11} filled={activeFilter === "favorites"} />
+              <span>{t.filterFavorites}</span>
+            </button>
+          )}
+          {categories.map((cat) => {
+            const isActive =
+              activeFilter !== "all" &&
+              activeFilter !== "favorites" &&
+              activeFilter.toLowerCase() === cat.toLowerCase();
+            return (
+              <button
+                key={cat}
+                type="button"
+                className={`category-filter-pill ${isActive ? "active" : ""}`}
+                onClick={() => setActiveFilter((prev) => (prev.toLowerCase() === cat.toLowerCase() ? "all" : cat))}
+              >
+                {cat}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {actionFeedback && (
+        <div style={{ padding: "0 12px 6px" }}>
+          <SettingsFeedbackBanner
+            feedback={actionFeedback}
+            onDismiss={() => setActionFeedback(null)}
+            dismissLabel={t.dismissButton}
+          />
+        </div>
+      )}
+
       <div className="account-list" ref={listContainerRef}>
         {filteredAccounts.length === 0 ? (
           <div
@@ -346,13 +547,15 @@ export const PaletteView: React.FC<PaletteViewProps> = ({
               maskCodes={maskCodes}
               isFirst={index === 0}
               isLast={index === filteredAccounts.length - 1}
-              canReorder={!searchQuery.trim()}
+              canReorder={canReorder}
+              favoriteTitle={acc.favorite ? t.unpinFavoriteAction : t.pinFavoriteAction}
               onSelect={() => setSelectedIndex(index)}
               onCopy={() => copyAndHide(acc.code)}
+              onToggleFavorite={() => void handleToggleFavorite(acc.id)}
               onEdit={() => setEditingAccount(acc)}
               onDelete={() => setDeletingAccount(acc)}
-              onMoveUp={() => handleMoveAccount(index, index - 1)}
-              onMoveDown={() => handleMoveAccount(index, index + 1)}
+              onMoveUp={() => void handleMoveAccount(index, index - 1)}
+              onMoveDown={() => void handleMoveAccount(index, index + 1)}
             />
           ))
         )}
@@ -377,19 +580,16 @@ export const PaletteView: React.FC<PaletteViewProps> = ({
           setSettingsInitialTab("security");
         }}
         lang={lang}
-        theme={theme}
-        onSelectTheme={(th) => {
-          if (onSelectTheme) onSelectTheme(th);
-          else if (onCycleTheme) onCycleTheme();
-        }}
-        onSelectLang={(lg) => {
-          if (onSelectLang) onSelectLang(lg);
-        }}
+        appSettings={effectiveSettings}
+        onUpdateSettings={handleUpdateSettings}
+        onSyncSettings={handleSyncSettings}
+        onReloadSettings={onReloadSettings}
         pinAvailable={pinAvailable ?? false}
         pinEnabled={pinEnabled ?? false}
         onVaultStatusChanged={() => {
           if (onVaultStatusChanged) onVaultStatusChanged();
         }}
+        onVaultReset={onVaultReset}
         onAccountsChanged={() => {
           refresh();
         }}
@@ -408,7 +608,7 @@ export const PaletteView: React.FC<PaletteViewProps> = ({
         }}
         onOpenImportExport={() => {
           setIsAddModalOpen(false);
-          setSettingsInitialTab("import_export");
+          setSettingsInitialTab("data");
           setShowSettings(true);
         }}
       />

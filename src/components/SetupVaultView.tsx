@@ -6,10 +6,17 @@ import { IconShield } from "./Icons";
 
 interface SetupVaultViewProps {
   lang: Language;
+  pinAvailable?: boolean;
+  resetBackupNotice?: string | null;
   onSuccess: () => void;
 }
 
-export const SetupVaultView: React.FC<SetupVaultViewProps> = ({ lang, onSuccess }) => {
+export const SetupVaultView: React.FC<SetupVaultViewProps> = ({
+  lang,
+  pinAvailable = true,
+  resetBackupNotice = null,
+  onSuccess,
+}) => {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -33,6 +40,7 @@ export const SetupVaultView: React.FC<SetupVaultViewProps> = ({ lang, onSuccess 
 
   const passwordsMatch = password.length > 0 && password === confirmPassword;
   const canSubmit = password.length >= 8 && passwordsMatch && !isSubmitting;
+  const passwordlessDisabled = isSubmitting || pinAvailable === false;
 
   const handleSubmit = async (e: React.SyntheticEvent) => {
     e.preventDefault();
@@ -52,6 +60,7 @@ export const SetupVaultView: React.FC<SetupVaultViewProps> = ({ lang, onSuccess 
   };
 
   const handleCreatePasswordless = async () => {
+    if (pinAvailable === false) return;
     setIsSubmitting(true);
     setErrorMessage(null);
 
@@ -73,6 +82,12 @@ export const SetupVaultView: React.FC<SetupVaultViewProps> = ({ lang, onSuccess 
 
       <h2 className="lock-heading">{t.setupTitle}</h2>
       <p className="lock-subheading">{t.setupSubtitle}</p>
+
+      {resetBackupNotice && (
+        <div className="info-notice-banner" style={{ marginBottom: "12px" }}>
+          {t.resetVaultBackupSaved.replace("{path}", resetBackupNotice)}
+        </div>
+      )}
 
       <div className="form-group">
         <label className="form-label">{t.masterPassword}</label>
@@ -132,13 +147,20 @@ export const SetupVaultView: React.FC<SetupVaultViewProps> = ({ lang, onSuccess 
         type="button"
         className="secondary-action-btn"
         onClick={handleCreatePasswordless}
-        disabled={isSubmitting}
+        disabled={passwordlessDisabled}
       >
         <IconShield size={16} />
         <span>{t.createPasswordlessButton}</span>
       </button>
-      <p className="form-hint" style={{ textAlign: "center", marginTop: "6px", color: "var(--text-secondary)" }}>
-        {t.passwordlessDesc}
+      <p
+        className="form-hint"
+        style={{
+          textAlign: "center",
+          marginTop: "6px",
+          color: pinAvailable === false ? "#f59e0b" : "var(--text-secondary)",
+        }}
+      >
+        {pinAvailable === false ? t.passwordlessRequiresKeyring : t.passwordlessDesc}
       </p>
     </form>
   );

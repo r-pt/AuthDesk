@@ -7,125 +7,118 @@ import {
   VaultStatusDto,
   ThemeMode,
   Language,
-  WindowSettingsDto,
-  WindowMode,
+  AppSettingsDto,
+  DEFAULT_APP_SETTINGS,
+  normalizeAppSettings,
   normalizeWindowMode,
-  parseStoredWindowSettings,
+  extractLegacyLocalStorageSettings,
+  clearLegacyLocalStorageSettings,
 } from "./types";
 import "./styles/global.css";
 
 const THEMES: ThemeMode[] = ["dark", "light", "coffee"];
 
 export const App: React.FC = () => {
-  const [theme, setTheme] = useState<ThemeMode>(() => {
-    return (localStorage.getItem("authdesk_theme") as ThemeMode) || "dark";
-  });
-  const [lang, setLang] = useState<Language>(() => {
-    return (localStorage.getItem("authdesk_lang") as Language) || "es";
-  });
-  const [windowMode, setWindowMode] = useState<WindowMode>(() => {
-    const saved = parseStoredWindowSettings(localStorage.getItem("authdesk_window_settings"));
-    return saved ? normalizeWindowMode(saved.mode) : "popup";
-  });
+  const [appSettings, setAppSettings] = useState<AppSettingsDto>(DEFAULT_APP_SETTINGS);
   const [vaultStatus, setVaultStatus] = useState<VaultStatusDto | null>(null);
+  const [resetBackupNotice, setResetBackupNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    const syncWindowSettings = async () => {
-      try {
-        const { invoke } = await import("@tauri-apps/api/core");
-        const parsed = parseStoredWindowSettings(localStorage.getItem("authdesk_window_settings"));
-        if (parsed) {
-          const normalizedMode = normalizeWindowMode(parsed.mode);
-          const normalizedSettings: WindowSettingsDto = {
-            ...parsed,
-            mode: normalizedMode,
-          };
-          localStorage.setItem("authdesk_window_settings", JSON.stringify(normalizedSettings));
-          setWindowMode(normalizedMode);
-          if (normalizedSettings.popup_position) {
-            await invoke("set_popup_position", { pos: normalizedSettings.popup_position });
-          }
-          await invoke("set_window_mode", { mode: normalizedMode });
-          if (typeof normalizedSettings.resizable === "boolean") {
-            await invoke("set_window_resizable", { resizable: normalizedSettings.resizable });
-          }
-          if (typeof normalizedSettings.always_on_top === "boolean") {
-            await invoke("set_always_on_top", { enabled: normalizedSettings.always_on_top });
-          }
-          if (typeof normalizedSettings.auto_hide_on_blur === "boolean") {
-            await invoke("set_auto_hide_on_blur", { enabled: normalizedSettings.auto_hide_on_blur });
-          }
-          if (typeof normalizedSettings.hide_on_copy === "boolean") {
-            localStorage.setItem("authdesk_hide_on_copy", String(normalizedSettings.hide_on_copy));
-          }
-        } else {
-          const initial = await invoke<WindowSettingsDto>("get_window_settings");
-          const normalizedMode = normalizeWindowMode(initial.mode);
-          const normalizedSettings: WindowSettingsDto = {
-            ...initial,
-            mode: normalizedMode,
-          };
-          setWindowMode(normalizedMode);
-          localStorage.setItem("authdesk_window_settings", JSON.stringify(normalizedSettings));
-        }
-        if (localStorage.getItem("authdesk_global_shortcut") === "false") {
-          await invoke("toggle_global_shortcut", { enabled: false });
-        }
-      } catch (e) {
-        console.error(e);
+  const loadAppSettings = useCallback(async () => {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const remote = await invoke<AppSettingsDto>("get_app_settings");
+      const normalized = normalizeAppSettings(remote);
+      const { migrated, hasLegacyKeys } = extractLegacyLocalStorageSettings(normalized);
+      if (hasLegacyKeys) {
+        const persisted = await invoke<AppSettingsDto>("update_app_settings", {
+          settings: migrated,
+        });
+        clearLegacyLocalStorageSettings();
+        setAppSettings(normalizeAppSettings(persisted));
+      } else {
+        setAppSettings(normalized);
       }
-    };
-    syncWindowSettings();
+    } catch (e) {
+      console.error("Failed to load app settings", e);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAppSettings();
+  }, [loadAppSettings]);
+
+  const updateAppSettings = useCallback(
+    async (next: AppSettingsDto): Promise<AppSettingsDto> => {
+      const normalized = normalizeAppSettings(next);
+      const { invoke } = await import("@tauri-apps/api/core");
+      const persisted = await invoke<AppSettingsDto>("update_app_settings", {
+        settings: normalized,
+      });
+      const resolved = normalizeAppSettings(persisted);
+      setAppSettings(resolved);
+      return resolved;
+    },
+    []
+  );
+
+  const syncAppSettings = useCallback((next: AppSettingsDto) => {
+    setAppSettings(normalizeAppSettings(next));
+  }, []);
+
+  const handleToggleWindowMode = useCallback(async () => {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const updated = await invoke<AppSettingsDto>("toggle_window_mode");
+      setAppSettings(normalizeAppSettings(updated));
+    } catch (e) {
+      console.error("Failed to toggle window mode", e);
+    }
+  }, []);
+
+  const handleMinimizeWindow = useCallback(async () => {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("minimize_window");
+    } catch (e) {
+      console.error("Failed to minimize window", e);
+    }
   }, []);
 
   const cycleTheme = useCallback(() => {
-    setTheme((prev) => {
-      const next = THEMES[(THEMES.indexOf(prev) + 1) % THEMES.length];
-      localStorage.setItem("authdesk_theme", next);
-      return next;
+    setAppSettings((prev) => {
+      const nextTheme =
+        THEMES[(THEMES.indexOf(prev.appearance.theme) + 1) % THEMES.length];
+      const updated: AppSettingsDto = {
+        ...prev,
+        appearance: {
+          ...prev.appearance,
+          theme: nextTheme,
+        },
+      };
+      void updateAppSettings(updated).catch((err) => {
+        console.error("Failed to persist theme", err);
+      });
+      return updated;
     });
-  }, []);
-
-  const selectTheme = useCallback((newTheme: ThemeMode) => {
-    setTheme(newTheme);
-    localStorage.setItem("authdesk_theme", newTheme);
-  }, []);
+  }, [updateAppSettings]);
 
   const toggleLang = useCallback(() => {
-    setLang((prev) => {
-      const next = prev === "es" ? "en" : "es";
-      localStorage.setItem("authdesk_lang", next);
-      return next;
+    setAppSettings((prev) => {
+      const nextLang: Language = prev.appearance.lang === "es" ? "en" : "es";
+      const updated: AppSettingsDto = {
+        ...prev,
+        appearance: {
+          ...prev.appearance,
+          lang: nextLang,
+        },
+      };
+      void updateAppSettings(updated).catch((err) => {
+        console.error("Failed to persist language", err);
+      });
+      return updated;
     });
-  }, []);
-
-  const selectLang = useCallback((newLang: Language) => {
-    setLang(newLang);
-    localStorage.setItem("authdesk_lang", newLang);
-  }, []);
-
-  const [autoLockTimeout, setAutoLockTimeout] = useState<number>(() => {
-    const saved = localStorage.getItem("authdesk_autolock_ms");
-    return saved !== null ? parseInt(saved, 10) : 5 * 60 * 1000;
-  });
-
-  useEffect(() => {
-    const handleAutolockChange = () => {
-      const saved = localStorage.getItem("authdesk_autolock_ms");
-      setAutoLockTimeout(saved !== null ? parseInt(saved, 10) : 5 * 60 * 1000);
-    };
-    const handleWindowModeChange = (event: Event) => {
-      const customEvent = event as CustomEvent<WindowMode>;
-      setWindowMode(normalizeWindowMode(customEvent.detail));
-    };
-    window.addEventListener("authdesk-autolock-changed", handleAutolockChange);
-    window.addEventListener("authdesk-window-mode-changed", handleWindowModeChange);
-    return () => {
-      window.removeEventListener("authdesk-autolock-changed", handleAutolockChange);
-      window.removeEventListener("authdesk-window-mode-changed", handleWindowModeChange);
-    };
-  }, []);
+  }, [updateAppSettings]);
 
   const refreshVaultStatus = useCallback(async () => {
     try {
@@ -148,12 +141,13 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    refreshVaultStatus();
+    void refreshVaultStatus();
 
     window.addEventListener("focus", refreshVaultStatus);
 
     let unlistenFocus: (() => void) | undefined;
     let unlistenStatus: (() => void) | undefined;
+    let unlistenSettings: (() => void) | undefined;
 
     (async () => {
       try {
@@ -162,6 +156,9 @@ export const App: React.FC = () => {
           const win = webviewModule.getCurrentWebviewWindow();
           unlistenFocus = await win.listen("tauri://focus", refreshVaultStatus);
           unlistenStatus = await win.listen("vault-status-changed", refreshVaultStatus);
+          unlistenSettings = await win.listen("app-settings-changed", () => {
+            void loadAppSettings();
+          });
         }
       } catch {}
     })();
@@ -170,8 +167,9 @@ export const App: React.FC = () => {
       window.removeEventListener("focus", refreshVaultStatus);
       if (unlistenFocus) unlistenFocus();
       if (unlistenStatus) unlistenStatus();
+      if (unlistenSettings) unlistenSettings();
     };
-  }, [refreshVaultStatus]);
+  }, [refreshVaultStatus, loadAppSettings]);
 
   const isUnlocked = Boolean(vaultStatus?.initialized && !vaultStatus?.locked);
   const canLock = Boolean(
@@ -179,15 +177,12 @@ export const App: React.FC = () => {
   );
 
   useAutoLock({
-    enabled: isUnlocked && canLock && autoLockTimeout > 0,
-    timeoutMs: autoLockTimeout > 0 ? autoLockTimeout : 5 * 60 * 1000,
-    onLock: () => {
-      refreshVaultStatus();
-    },
+    enabled: isUnlocked && canLock,
   });
 
   const handleVaultUnlocked = useCallback(() => {
-    refreshVaultStatus();
+    setResetBackupNotice(null);
+    void refreshVaultStatus();
   }, [refreshVaultStatus]);
 
   const handleManualLock = useCallback(async () => {
@@ -201,8 +196,17 @@ export const App: React.FC = () => {
     await refreshVaultStatus();
   }, [canLock, refreshVaultStatus]);
 
+  const theme = appSettings.appearance.theme;
+  const lang = appSettings.appearance.lang;
+  const windowMode = normalizeWindowMode(appSettings.window.mode);
+
   return (
-    <div className="palette-container" data-theme={theme} data-window-mode={windowMode}>
+    <div
+      className="palette-container"
+      data-theme={theme}
+      data-window-mode={windowMode}
+      data-normal-decorations={String(appSettings.window.normal_decorations)}
+    >
       {loading ? (
         <div className="skeleton-loading-view">
           <div className="skeleton-spinner" />
@@ -215,6 +219,11 @@ export const App: React.FC = () => {
           pinEnabled={vaultStatus?.pin_enabled ?? false}
           pinAttemptsRemaining={vaultStatus?.pin_attempts_remaining ?? null}
           passwordless={vaultStatus?.passwordless ?? false}
+          resetBackupNotice={resetBackupNotice}
+          windowMode={windowMode}
+          normalDecorations={appSettings.window.normal_decorations}
+          onToggleWindowMode={handleToggleWindowMode}
+          onMinimizeWindow={handleMinimizeWindow}
           theme={theme}
           lang={lang}
           onCycleTheme={cycleTheme}
@@ -225,17 +234,25 @@ export const App: React.FC = () => {
         <PaletteView
           theme={theme}
           lang={lang}
+          windowMode={windowMode}
+          normalDecorations={appSettings.window.normal_decorations}
+          appSettings={appSettings}
+          onUpdateSettings={updateAppSettings}
+          onSyncSettings={syncAppSettings}
+          onReloadSettings={loadAppSettings}
+          onToggleWindowMode={handleToggleWindowMode}
+          onMinimizeWindow={handleMinimizeWindow}
           pinAvailable={vaultStatus?.pin_available ?? false}
           pinEnabled={vaultStatus?.pin_enabled ?? false}
           onCycleTheme={cycleTheme}
-          onSelectTheme={selectTheme}
-          onSelectLang={selectLang}
           onLock={canLock ? handleManualLock : undefined}
           onVaultStatusChanged={refreshVaultStatus}
+          onVaultReset={(backupPath) => {
+            setResetBackupNotice(backupPath);
+          }}
         />
       )}
     </div>
-
   );
 };
 

@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.rod.authdesk</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>AuthDesk</name>
+  <summary>Offline desktop TOTP authenticator</summary>
+  <summary xml:lang="es">Autenticador TOTP de escritorio sin conexión</summary>
+
+  <description>
+    <p>
+      AuthDesk is a keyboard-driven, strictly offline TOTP (RFC 6238) desktop
+      authenticator built for Linux with Tauri, Rust, and React. It runs inside
+      a zero-network sandbox and stores cryptographic secrets locally in an
+      authenticated encrypted vault.
+    </p>
+    <p xml:lang="es">
+      AuthDesk es un autenticador TOTP (RFC 6238) de escritorio diseñado para
+      Linux con Tauri, Rust y React, orientado al uso con teclado y 100% sin
+      conexión. Se ejecuta en un entorno aislado sin acceso a red y almacena
+      los secretos criptográficos en una bóveda local cifrada y autenticada.
+    </p>
+    <ul>
+      <li>Argon2id key derivation and XChaCha20-Poly1305 authenticated encryption</li>
+      <li xml:lang="es">Derivación de claves con Argon2id y cifrado autenticado XChaCha20-Poly1305</li>
+      <li>Master password, OS-keyring-backed 6-digit PIN, and passwordless modes</li>
+      <li xml:lang="es">Modos con contraseña maestra, PIN de 6 dígitos respaldado por el llavero del sistema o sin contraseña</li>
+      <li>RFC 6238 TOTP support (SHA-1, SHA-256, SHA-512; 6 or 8 digits; custom periods)</li>
+      <li xml:lang="es">Soporte RFC 6238 TOTP (SHA-1, SHA-256, SHA-512; 6 u 8 dígitos; períodos configurables)</li>
+      <li>Google Authenticator QR/URI migration import and multi-batch SVG QR export</li>
+      <li xml:lang="es">Importación de migración de Google Authenticator (QR/URI) y exportación QR en SVG por lotes</li>
+      <li>Encrypted vault backup/restore, system tray integration, and clipboard auto-clear</li>
+      <li xml:lang="es">Respaldo y restauración cifrada de la bóveda, bandeja del sistema y limpieza automática del portapapeles</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">com.rod.authdesk.desktop</launchable>
+
+  <developer id="com.rod">
+    <name>Rodolfo Alberto Palma Torres</name>
+  </developer>
+
+  <url type="homepage">https://github.com/r-pt/AuthDesk</url>
+  <url type="bugtracker">https://github.com/r-pt/AuthDesk/issues</url>
+  <url type="vcs-browser">https://github.com/r-pt/AuthDesk</url>
+
+  <categories>
+    <category>Utility</category>
+    <category>Security</category>
+  </categories>
+
+  <provides>
+    <binary>authdesk</binary>
+  </provides>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="0.3.0" date="2026-11-28">
+      <description>
+        <p>
+          Added configurable Popup size presets (Compact, Medium, Large) and
+          Normal window mode with persisted sizing, fixed KDE Wayland and
+          Flatpak taskbar/tray icons, added account favorites and categories,
+          and introduced a universal importer supporting Aegis, 2FAS,
+          Bitwarden, Ente, CSV/JSON, Ctrl+V QR image paste, and a Microsoft
+          Authenticator migration guide.
+        </p>
+        <p xml:lang="es">
+          Se añadieron tamaños configurables en modo Popup (Compacto, Mediano,
+          Grande) y modo Ventana normal con dimensiones persistentes, se
+          corrigieron los iconos de barra de tareas y bandeja en KDE Wayland y
+          Flatpak, se agregaron favoritos y categorías de cuentas, y se incorporó
+          un importador universal compatible con Aegis, 2FAS, Bitwarden, Ente,
+          CSV/JSON, pegado directo de QR con Ctrl+V y guía de migración desde
+          Microsoft Authenticator.
+        </p>
+      </description>
+    </release>
+    <release version="0.2.0" date="2026-11-27">
+      <description>
+        <p>
+          Added hardened offline Flatpak packaging, persistent backend-enforced
+          application settings, encrypted vault backup/restore and reset flows,
+          Wayland/X11 shortcut diagnostics, and XDG/Flatpak Portal autostart
+          integration.
+        </p>
+        <p xml:lang="es">
+          Se añadió empaquetado Flatpak aislado sin conexión, configuración
+          persistente aplicada desde el backend, respaldo/restauración y
+          restablecimiento cifrado de la bóveda, diagnóstico de atajos en
+          Wayland/X11 e inicio automático mediante portal Flatpak o XDG.
+        </p>
+      </description>
+    </release>
+  </releases>
+</component>

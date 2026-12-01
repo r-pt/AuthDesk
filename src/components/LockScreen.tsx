@@ -5,9 +5,16 @@ import { UnlockVaultView } from "./UnlockVaultView";
 import { PinKeypadView } from "./PinKeypadView";
 import { BrandLogo } from "./BrandLogo";
 import { DragBar } from "./DragBar";
-import { IconMoon, IconSun, IconCoffee } from "./Icons";
+import {
+  IconMoon,
+  IconSun,
+  IconCoffee,
+  IconMaximize,
+  IconPanelTop,
+  IconMinimize,
+} from "./Icons";
 import { Language, getTranslation } from "../i18n";
-import { ThemeMode } from "../types";
+import { ThemeMode, WindowMode } from "../types";
 
 interface LockScreenProps {
   initialized: boolean;
@@ -16,6 +23,11 @@ interface LockScreenProps {
   pinEnabled?: boolean;
   pinAttemptsRemaining?: number | null;
   passwordless?: boolean;
+  resetBackupNotice?: string | null;
+  windowMode?: WindowMode;
+  normalDecorations?: boolean;
+  onToggleWindowMode?: () => void;
+  onMinimizeWindow?: () => void;
   theme: ThemeMode;
   lang: Language;
   onCycleTheme: () => void;
@@ -30,6 +42,10 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   pinEnabled,
   pinAttemptsRemaining,
   passwordless = false,
+  resetBackupNotice = null,
+  windowMode = "popup",
+  onToggleWindowMode,
+  onMinimizeWindow,
   theme,
   lang,
   onCycleTheme,
@@ -82,6 +98,28 @@ export const LockScreen: React.FC<LockScreenProps> = ({
           <span>AuthDesk</span>
         </div>
         <div className="topbar-actions">
+          {windowMode === "normal" && onMinimizeWindow && (
+            <button
+              type="button"
+              className="theme-toggle"
+              onClick={onMinimizeWindow}
+              title={t.minimizeWindow}
+              aria-label={t.minimizeWindow}
+            >
+              <IconMinimize size={16} />
+            </button>
+          )}
+          {onToggleWindowMode && (
+            <button
+              type="button"
+              className="theme-toggle"
+              onClick={onToggleWindowMode}
+              title={windowMode === "popup" ? t.switchToNormalMode : t.switchToPopupMode}
+              aria-label={windowMode === "popup" ? t.switchToNormalMode : t.switchToPopupMode}
+            >
+              {windowMode === "popup" ? <IconMaximize size={16} /> : <IconPanelTop size={16} />}
+            </button>
+          )}
           <button
             type="button"
             className="header-pill-btn"
@@ -110,7 +148,12 @@ export const LockScreen: React.FC<LockScreenProps> = ({
 
       <div className="lock-screen-body">
         {!initialized ? (
-          <SetupVaultView lang={lang} onSuccess={onSuccess} />
+          <SetupVaultView
+            lang={lang}
+            pinAvailable={pinAvailable}
+            resetBackupNotice={resetBackupNotice}
+            onSuccess={onSuccess}
+          />
         ) : usePinMode && canUsePin ? (
           <PinKeypadView
             lang={lang}

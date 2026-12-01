@@ -9,6 +9,11 @@ squashfs-root/
 src-tauri/target/
 target/
 
+# Flatpak packaging output & staging
+dist-flatpak/
+packaging/flatpak/build-dir/
+packaging/flatpak/.build/
+
 # Logs and environment
 *.log
 .env

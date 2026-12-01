@@ -71,6 +71,20 @@ impl fmt::Display for AccountType {
     }
 }
 
+pub fn normalize_category(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let truncated: String = trimmed.chars().take(32).collect();
+    let final_str = truncated.trim().to_string();
+    if final_str.is_empty() {
+        None
+    } else {
+        Some(final_str)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Account {
     pub id: String,
@@ -82,6 +96,10 @@ pub struct Account {
     pub period: u64,
     pub account_type: AccountType,
     pub counter: Option<u64>,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 impl Account {
@@ -95,6 +113,34 @@ impl Account {
         period: u64,
         account_type: AccountType,
         counter: Option<u64>,
+    ) -> Result<Self, AuthDeskError> {
+        Self::with_metadata(
+            id,
+            issuer,
+            account,
+            secret,
+            algorithm,
+            digits,
+            period,
+            account_type,
+            counter,
+            false,
+            None,
+        )
+    }
+
+    pub fn with_metadata(
+        id: String,
+        issuer: String,
+        account: String,
+        secret: String,
+        algorithm: Algorithm,
+        digits: u32,
+        period: u64,
+        account_type: AccountType,
+        counter: Option<u64>,
+        favorite: bool,
+        category: Option<String>,
     ) -> Result<Self, AuthDeskError> {
         if digits != 6 && digits != 8 {
             return Err(AuthDeskError::InvalidParameter(format!(
@@ -123,6 +169,8 @@ impl Account {
             period,
             account_type,
             counter,
+            favorite,
+            category: normalize_category(category.as_deref()),
         })
     }
 
@@ -136,6 +184,8 @@ impl Account {
             period: self.period,
             digits: self.digits,
             algorithm: self.algorithm,
+            favorite: self.favorite,
+            category: self.category.clone(),
         }
     }
 
@@ -148,6 +198,8 @@ impl Account {
             period: self.period,
             algorithm: self.algorithm,
             account_type: self.account_type,
+            favorite: self.favorite,
+            category: self.category.clone(),
         }
     }
 }
@@ -164,6 +216,8 @@ impl fmt::Debug for Account {
             .field("period", &self.period)
             .field("account_type", &self.account_type)
             .field("counter", &self.counter)
+            .field("favorite", &self.favorite)
+            .field("category", &self.category)
             .finish()
     }
 }
@@ -184,6 +238,10 @@ pub struct AccountCodeDto {
     pub period: u64,
     pub digits: u32,
     pub algorithm: Algorithm,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,6 +253,10 @@ pub struct AccountSummaryDto {
     pub period: u64,
     pub algorithm: Algorithm,
     pub account_type: AccountType,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 // [ENC-B64::cnB0|Z2Ft|cm9k]
@@ -210,28 +272,97 @@ pub struct VaultStatusDto {
 }
 
 // [ENC-B64::cnB0|Z2Ft|cm9k]
+fn default_popup_mode() -> String {
+    "popup".to_string()
+}
+
+fn default_popup_position() -> String {
+    "top-right".to_string()
+}
+
+fn default_popup_size() -> String {
+    "medium".to_string()
+}
+
+fn default_normal_width() -> u32 {
+    640
+}
+
+fn default_normal_height() -> u32 {
+    680
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WindowSettingsDto {
+    #[serde(default = "default_popup_mode")]
     pub mode: String,
+    #[serde(default = "default_popup_position")]
     pub popup_position: String,
-    pub always_on_top: bool,
-    pub auto_hide_on_blur: bool,
-    pub hide_on_copy: bool,
+    #[serde(default = "default_popup_size")]
+    pub popup_size: String,
+    #[serde(default = "default_normal_width")]
+    pub normal_width: u32,
+    #[serde(default = "default_normal_height")]
+    pub normal_height: u32,
+    #[serde(default = "default_true")]
+    pub normal_decorations: bool,
     #[serde(default)]
+    pub show_in_taskbar_in_popup: bool,
+    #[serde(default = "default_true")]
+    pub always_on_top: bool,
+    #[serde(default)]
+    pub auto_hide_on_blur: bool,
+    #[serde(default = "default_true")]
+    pub hide_on_copy: bool,
+    #[serde(default = "default_true")]
     pub resizable: bool,
 }
 
 impl Default for WindowSettingsDto {
     fn default() -> Self {
         Self {
-            mode: "popup".to_string(),
-            popup_position: "top-right".to_string(),
+            mode: default_popup_mode(),
+            popup_position: default_popup_position(),
+            popup_size: default_popup_size(),
+            normal_width: default_normal_width(),
+            normal_height: default_normal_height(),
+            normal_decorations: true,
+            show_in_taskbar_in_popup: false,
             always_on_top: true,
             auto_hide_on_blur: false,
             hide_on_copy: true,
-            resizable: false,
+            resizable: true,
         }
     }
+}
+
+pub fn normalize_popup_size(size: &str) -> Result<&'static str, AuthDeskError> {
+    match size.trim().to_ascii_lowercase().as_str() {
+        "compact" => Ok("compact"),
+        "medium" => Ok("medium"),
+        "large" => Ok("large"),
+        other => Err(AuthDeskError::InvalidParameter(format!(
+            "Tamaño de popup no soportado: {}",
+            other
+        ))),
+    }
+}
+
+pub fn popup_dimensions(preset: &str) -> (f64, f64) {
+    match preset.trim().to_ascii_lowercase().as_str() {
+        "compact" => (380.0, 500.0),
+        "large" => (520.0, 660.0),
+        _ => (440.0, 580.0),
+    }
+}
+
+pub fn clamp_normal_size(width: u32, height: u32) -> (u32, u32) {
+    (width.clamp(420, 1600), height.clamp(520, 1200))
 }
 
 pub fn normalize_window_mode(mode: &str) -> Result<&'static str, AuthDeskError> {
@@ -245,8 +376,173 @@ pub fn normalize_window_mode(mode: &str) -> Result<&'static str, AuthDeskError> 
     }
 }
 
+pub fn normalize_popup_position(pos: &str) -> Result<&'static str, AuthDeskError> {
+    match pos.trim().to_ascii_lowercase().as_str() {
+        "top-right" => Ok("top-right"),
+        "bottom-right" => Ok("bottom-right"),
+        "center" => Ok("center"),
+        other => Err(AuthDeskError::InvalidParameter(format!(
+            "Posición de ventana no soportada: {}",
+            other
+        ))),
+    }
+}
 
-#[derive(Clone, Serialize, Deserialize)]
+pub fn normalize_theme(theme: &str) -> Result<&'static str, AuthDeskError> {
+    match theme.trim().to_ascii_lowercase().as_str() {
+        "dark" => Ok("dark"),
+        "light" => Ok("light"),
+        "coffee" => Ok("coffee"),
+        other => Err(AuthDeskError::InvalidParameter(format!(
+            "Tema no soportado: {}",
+            other
+        ))),
+    }
+}
+
+pub fn normalize_lang(lang: &str) -> Result<&'static str, AuthDeskError> {
+    match lang.trim().to_ascii_lowercase().as_str() {
+        "es" => Ok("es"),
+        "en" => Ok("en"),
+        other => Err(AuthDeskError::InvalidParameter(format!(
+            "Idioma no soportado: {}",
+            other
+        ))),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StartupSettingsDto {
+    pub autostart_enabled: bool,
+    pub start_hidden: bool,
+}
+
+impl Default for StartupSettingsDto {
+    fn default() -> Self {
+        Self {
+            autostart_enabled: false,
+            start_hidden: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SecuritySettingsDto {
+    pub auto_lock_ms: u64,
+    pub clipboard_clear_ms: u64,
+    pub lock_on_screen_lock: bool,
+}
+
+impl Default for SecuritySettingsDto {
+    fn default() -> Self {
+        Self {
+            auto_lock_ms: 300_000,
+            clipboard_clear_ms: 30_000,
+            lock_on_screen_lock: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearanceSettingsDto {
+    pub theme: String,
+    pub lang: String,
+    pub mask_codes: bool,
+}
+
+impl Default for AppearanceSettingsDto {
+    fn default() -> Self {
+        Self {
+            theme: "dark".to_string(),
+            lang: "es".to_string(),
+            mask_codes: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShortcutSettingsDto {
+    pub enabled: bool,
+}
+
+impl Default for ShortcutSettingsDto {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct AppSettingsDto {
+    pub window: WindowSettingsDto,
+    pub startup: StartupSettingsDto,
+    pub security: SecuritySettingsDto,
+    pub appearance: AppearanceSettingsDto,
+    pub shortcut: ShortcutSettingsDto,
+}
+
+impl AppSettingsDto {
+    pub fn validate_and_normalize(&mut self) -> Result<(), AuthDeskError> {
+        self.window.mode = normalize_window_mode(&self.window.mode)?.to_string();
+        self.window.popup_position =
+            normalize_popup_position(&self.window.popup_position)?.to_string();
+        self.window.popup_size = normalize_popup_size(&self.window.popup_size)?.to_string();
+        let (nw, nh) = clamp_normal_size(self.window.normal_width, self.window.normal_height);
+        self.window.normal_width = nw;
+        self.window.normal_height = nh;
+        self.appearance.theme = normalize_theme(&self.appearance.theme)?.to_string();
+        self.appearance.lang = normalize_lang(&self.appearance.lang)?.to_string();
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutostartStatusDto {
+    pub enabled: bool,
+    pub start_hidden: bool,
+    pub is_flatpak: bool,
+    pub backend: String,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShortcutStatusDto {
+    pub supported: bool,
+    pub enabled: bool,
+    pub is_wayland: bool,
+    pub is_flatpak: bool,
+    pub accelerator: String,
+    pub toggle_command: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EncryptedBackupExportDto {
+    pub filename: String,
+    pub bytes: Vec<u8>,
+    pub account_count: usize,
+}
+
+impl fmt::Debug for EncryptedBackupExportDto {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EncryptedBackupExportDto")
+            .field("filename", &self.filename)
+            .field("bytes_len", &self.bytes.len())
+            .field("account_count", &self.account_count)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetVaultResultDto {
+    pub backup_path: Option<String>,
+}
+
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct AddAccountDto {
     pub issuer: String,
     pub account: String,
@@ -254,6 +550,10 @@ pub struct AddAccountDto {
     pub algorithm: Option<Algorithm>,
     pub digits: Option<u32>,
     pub period: Option<u64>,
+    #[serde(default)]
+    pub favorite: Option<bool>,
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 impl std::fmt::Debug for AddAccountDto {
@@ -265,6 +565,8 @@ impl std::fmt::Debug for AddAccountDto {
             .field("algorithm", &self.algorithm)
             .field("digits", &self.digits)
             .field("period", &self.period)
+            .field("favorite", &self.favorite)
+            .field("category", &self.category)
             .finish()
     }
 }
@@ -276,7 +578,7 @@ impl Drop for AddAccountDto {
 }
 
 // [ENC-B64::cnB0|Z2Ft|cm9k]
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct UpdateAccountDto {
     pub id: String,
     pub issuer: String,
@@ -285,6 +587,10 @@ pub struct UpdateAccountDto {
     pub algorithm: Option<Algorithm>,
     pub digits: Option<u32>,
     pub period: Option<u64>,
+    #[serde(default)]
+    pub favorite: Option<bool>,
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 impl std::fmt::Debug for UpdateAccountDto {
@@ -297,6 +603,8 @@ impl std::fmt::Debug for UpdateAccountDto {
             .field("algorithm", &self.algorithm)
             .field("digits", &self.digits)
             .field("period", &self.period)
+            .field("favorite", &self.favorite)
+            .field("category", &self.category)
             .finish()
     }
 }
@@ -318,6 +626,10 @@ pub struct ImportPreviewItemDto {
     pub digits: u32,
     pub period: u64,
     pub is_duplicate: bool,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -334,6 +646,10 @@ pub struct ImportPreviewResultDto {
     pub ready_count: usize,
     pub duplicate_count: usize,
     pub skipped_count: usize,
+    #[serde(default)]
+    pub detected_format: Option<String>,
+    #[serde(default)]
+    pub format_notice: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -358,6 +674,27 @@ impl fmt::Debug for QrImageInputDto {
 }
 
 impl Drop for QrImageInputDto {
+    fn drop(&mut self) {
+        self.bytes.zeroize();
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ImportFileInputDto {
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+impl fmt::Debug for ImportFileInputDto {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImportFileInputDto")
+            .field("name", &self.name)
+            .field("bytes_len", &self.bytes.len())
+            .finish()
+    }
+}
+
+impl Drop for ImportFileInputDto {
     fn drop(&mut self) {
         self.bytes.zeroize();
     }
@@ -453,6 +790,8 @@ mod tests {
             period: 30,
             digits: 6,
             algorithm: Algorithm::Sha1,
+            favorite: false,
+            category: None,
         };
 
         let json = serde_json::to_string(&dto).expect("Debe serializar");
@@ -484,6 +823,8 @@ mod tests {
             algorithm: Some(Algorithm::Sha256),
             digits: Some(8),
             period: Some(60),
+            favorite: Some(true),
+            category: Some("Work".to_string()),
         };
         let debug_str = format!("{:?}", dto);
         assert!(debug_str.contains("[REDACTED]"));
@@ -495,8 +836,13 @@ mod tests {
         let cfg = WindowSettingsDto::default();
         assert_eq!(cfg.mode, "popup");
         assert_eq!(cfg.popup_position, "top-right");
+        assert_eq!(cfg.popup_size, "medium");
+        assert_eq!(cfg.normal_width, 640);
+        assert_eq!(cfg.normal_height, 680);
+        assert!(cfg.normal_decorations);
+        assert!(!cfg.show_in_taskbar_in_popup);
         assert!(cfg.hide_on_copy);
-        assert!(!cfg.resizable);
+        assert!(cfg.resizable);
 
         assert_eq!(normalize_window_mode("popup").unwrap(), "popup");
         assert_eq!(normalize_window_mode("floating").unwrap(), "popup");
@@ -507,6 +853,44 @@ mod tests {
         assert_eq!(normalize_window_mode(" TaskBar ").unwrap(), "normal");
         assert!(normalize_window_mode("").is_err());
         assert!(normalize_window_mode("unknown").is_err());
+
+        assert_eq!(popup_dimensions("compact"), (380.0, 500.0));
+        assert_eq!(popup_dimensions("medium"), (440.0, 580.0));
+        assert_eq!(popup_dimensions("large"), (520.0, 660.0));
+        assert_eq!(clamp_normal_size(100, 100), (420, 520));
+        assert_eq!(clamp_normal_size(3000, 3000), (1600, 1200));
+    }
+
+    #[test]
+    fn test_v02_settings_backwards_compatible_deserialization() {
+        let legacy_json = r#"{
+            "window": {
+                "mode": "popup",
+                "popup_position": "bottom-right",
+                "always_on_top": false,
+                "auto_hide_on_blur": true,
+                "hide_on_copy": false,
+                "resizable": false
+            }
+        }"#;
+        let mut parsed: AppSettingsDto = serde_json::from_str(legacy_json).unwrap();
+        parsed.validate_and_normalize().unwrap();
+        assert_eq!(parsed.window.popup_size, "medium");
+        assert_eq!(parsed.window.normal_width, 640);
+        assert_eq!(parsed.window.normal_height, 680);
+        assert!(parsed.window.normal_decorations);
+        assert!(!parsed.window.show_in_taskbar_in_popup);
+        assert_eq!(parsed.appearance.theme, "dark");
+        assert_eq!(parsed.appearance.lang, "es");
+    }
+
+    #[test]
+    fn test_normalize_category_truncates_and_trims() {
+        assert_eq!(normalize_category(None), None);
+        assert_eq!(normalize_category(Some("   ")), None);
+        assert_eq!(normalize_category(Some("  Trabajo  ")), Some("Trabajo".to_string()));
+        let long = "a".repeat(50);
+        assert_eq!(normalize_category(Some(&long)).unwrap().len(), 32);
     }
 
     #[test]
@@ -520,6 +904,8 @@ mod tests {
                 digits: 6,
                 period: 30,
                 is_duplicate: false,
+                favorite: false,
+                category: Some("Dev".to_string()),
             }],
             skipped: vec![ImportSkippedItemDto {
                 source: "Entrada #2".to_string(),
@@ -529,11 +915,14 @@ mod tests {
             ready_count: 1,
             duplicate_count: 0,
             skipped_count: 1,
+            detected_format: Some("aegis_json".to_string()),
+            format_notice: None,
         };
         let json = serde_json::to_string(&preview).unwrap();
         assert!(!json.contains("secret"));
         assert!(json.contains("\"ready_count\":1"));
         assert!(json.contains("\"is_duplicate\":false"));
+        assert!(json.contains("\"category\":\"Dev\""));
     }
 
     #[test]

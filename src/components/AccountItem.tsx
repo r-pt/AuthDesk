@@ -2,7 +2,7 @@
 import React from "react";
 import { AccountCodeDto } from "../types";
 import { CountdownRing } from "./CountdownRing";
-import { IconArrowUp, IconArrowDown, IconEdit, IconTrash } from "./Icons";
+import { IconArrowUp, IconArrowDown, IconEdit, IconTrash, IconStar } from "./Icons";
 import { ServiceIcon } from "./ServiceIcon";
 
 interface AccountItemProps {
@@ -12,8 +12,10 @@ interface AccountItemProps {
   isFirst?: boolean;
   isLast?: boolean;
   canReorder?: boolean;
+  favoriteTitle?: string;
   onSelect: () => void;
   onCopy: () => void;
+  onToggleFavorite?: () => void;
   onEdit?: () => void;
   onDelete?: () => void;
   onMoveUp?: () => void;
@@ -27,8 +29,10 @@ export const AccountItem: React.FC<AccountItemProps> = ({
   isFirst = false,
   isLast = false,
   canReorder = true,
+  favoriteTitle = "Favorite",
   onSelect,
   onCopy,
+  onToggleFavorite,
   onEdit,
   onDelete,
   onMoveUp,
@@ -39,10 +43,12 @@ export const AccountItem: React.FC<AccountItemProps> = ({
   };
 
   const maskedDisplay = account.digits === 8 ? "••••••••" : "••••••";
+  const isFavorite = Boolean(account.favorite);
+  const categoryLabel = account.category?.trim() ? account.category.trim() : null;
 
   return (
     <div
-      className={`account-item ${isSelected ? "selected" : ""}`}
+      className={`account-item ${isSelected ? "selected" : ""} ${isFavorite ? "is-favorite" : ""}`}
       onClick={() => {
         onSelect();
         onCopy();
@@ -62,13 +68,32 @@ export const AccountItem: React.FC<AccountItemProps> = ({
           <ServiceIcon issuer={account.issuer} size={18} />
         </div>
         <div className="account-meta">
-          <span className="account-issuer">{account.issuer}</span>
+          <div className="account-issuer-row">
+            <span className="account-issuer">{account.issuer}</span>
+            {categoryLabel && (
+              <span className="account-category-pill">{categoryLabel}</span>
+            )}
+          </div>
           <span className="account-label">{account.account}</span>
         </div>
       </div>
 
       <div className="account-right">
         <div className="account-actions" onClick={(e) => e.stopPropagation()}>
+          {onToggleFavorite && (
+            <button
+              type="button"
+              className={`action-icon-btn action-star-btn ${isFavorite ? "is-favorite" : ""}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleFavorite();
+              }}
+              title={favoriteTitle}
+              aria-label={favoriteTitle}
+            >
+              <IconStar size={14} filled={isFavorite} />
+            </button>
+          )}
           {onMoveUp && (
             <button
               type="button"

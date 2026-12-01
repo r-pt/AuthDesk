@@ -61,6 +61,60 @@ pub fn ensure_vault_dir(dir: &Path) -> Result<(), AuthDeskError> {
     Ok(())
 }
 
+pub fn atomic_write_file_no_backup(path: &Path, content: &[u8]) -> Result<(), AuthDeskError> {
+    let parent = path.parent().ok_or_else(|| {
+        AuthDeskError::Vault("Target path has no parent directory".to_string())
+    })?;
+    ensure_vault_dir(parent)?;
+
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp_file_name = format!(
+        "{}.tmp.{}_{}",
+        file_name,
+        std::process::id(),
+        rand::random::<u64>()
+    );
+    let tmp_path = parent.join(tmp_file_name);
+
+    let write_res = (|| -> Result<(), std::io::Error> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp_path)?;
+        file.write_all(content)?;
+        file.flush()?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(AuthDeskError::Vault(format!(
+            "Failed writing temporary file: {}",
+            e
+        )));
+    }
+
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(AuthDeskError::Vault(format!(
+            "Failed atomic rename to target file: {}",
+            e
+        )));
+    }
+
+    if let Ok(dir_file) = File::open(parent) {
+        let _ = dir_file.sync_all();
+    }
+
+    harden_file_permissions(path)?;
+    Ok(())
+}
+
 pub fn atomic_write_file(path: &Path, content: &[u8]) -> Result<(), AuthDeskError> {
     let parent = path.parent().ok_or_else(|| {
         AuthDeskError::Vault("Vault path has no parent directory".to_string())

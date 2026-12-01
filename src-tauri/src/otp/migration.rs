@@ -65,6 +65,8 @@ pub struct MigrationPayload {
 pub struct ParsedImportBatch {
     pub accounts: Vec<Account>,
     pub skipped: Vec<ImportSkippedItemDto>,
+    pub detected_format: Option<String>,
+    pub format_notice: Option<String>,
 }
 
 pub fn encode_migration_payload(
@@ -484,7 +486,7 @@ fn decode_migration_base64(raw_data: &str) -> Result<Zeroizing<Vec<u8>>, AuthDes
     Ok(Zeroizing::new(bytes))
 }
 
-fn split_issuer_and_account(raw_issuer: &str, raw_name: &str) -> (String, String) {
+pub(crate) fn split_issuer_and_account(raw_issuer: &str, raw_name: &str) -> (String, String) {
     let q_issuer = raw_issuer.trim();
     let label = raw_name.trim();
     if !q_issuer.is_empty() {
@@ -501,7 +503,7 @@ fn split_issuer_and_account(raw_issuer: &str, raw_name: &str) -> (String, String
     (String::new(), label.to_string())
 }
 
-fn format_safe_label(issuer: &str, account: &str) -> String {
+pub(crate) fn format_safe_label(issuer: &str, account: &str) -> String {
     match (issuer.trim().is_empty(), account.trim().is_empty()) {
         (false, false) => format!("{}: {}", issuer.trim(), account.trim()),
         (false, true) => issuer.trim().to_string(),
@@ -742,7 +744,7 @@ fn parse_otpauth_totp_url(url: &Url, source_label: &str) -> Result<Account, Impo
     })
 }
 
-fn parse_single_import_uri(
+pub(crate) fn parse_single_import_uri(
     raw_uri: &str,
     source_label: &str,
     accounts: &mut Vec<Account>,
@@ -867,7 +869,12 @@ pub fn parse_import_uris(uris_text: &str) -> Result<ParsedImportBatch, AuthDeskE
         parse_single_import_uri(line, &source_label, &mut accounts, &mut skipped);
     }
 
-    Ok(ParsedImportBatch { accounts, skipped })
+    Ok(ParsedImportBatch {
+        accounts,
+        skipped,
+        detected_format: Some("otpauth_uris".to_string()),
+        format_notice: None,
+    })
 }
 
 fn dynamic_image_to_luma(dyn_img: DynamicImage) -> GrayImage {
@@ -1051,7 +1058,12 @@ pub fn parse_import_qr_images(images: &[QrImageInputDto]) -> Result<ParsedImport
         }
     }
 
-    Ok(ParsedImportBatch { accounts, skipped })
+    Ok(ParsedImportBatch {
+        accounts,
+        skipped,
+        detected_format: Some("qr_image".to_string()),
+        format_notice: None,
+    })
 }
 
 fn generate_random_batch_id() -> i32 {

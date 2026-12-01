@@ -1,0 +1,21 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=AuthDesk
+GenericName=TOTP Authenticator
+GenericName[es]=Autenticador TOTP
+Comment=Offline desktop TOTP authenticator
+Comment[es]=Autenticador TOTP de escritorio sin conexión
+Exec=authdesk
+Icon=com.rod.authdesk
+Terminal=false
+Categories=Utility;Security;
+Keywords=totp;2fa;mfa;authenticator;otp;security;
+StartupNotify=true
+StartupWMClass=com.rod.authdesk
+Actions=Toggle;
+
+[Desktop Action Toggle]
+Name=Toggle AuthDesk
+Name[es]=Mostrar u ocultar AuthDesk
+Exec=authdesk --toggle
