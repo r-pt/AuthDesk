@@ -402,14 +402,6 @@ html.opaque-window .palette-container {
   letter-spacing: 0.3px;
 }
 
-.brand-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 8px var(--accent);
-}
-
 .topbar-actions {
   display: flex;
   align-items: center;
@@ -450,20 +442,6 @@ html.opaque-window .palette-container {
   flex-direction: column;
   align-items: center;
   text-align: center;
-}
-
-.lock-icon-badge {
-  width: 50px;
-  height: 50px;
-  border-radius: 50%;
-  background: var(--accent-soft);
-  color: var(--accent);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: var(--font-size-2xl);
-  margin-bottom: 12px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
 }
 
 .lock-heading {
@@ -1518,28 +1496,6 @@ html.opaque-window .palette-container {
 .import-skipped-item {
   font-size: var(--font-size-xs);
   color: var(--text-secondary);
-  line-height: 1.35;
-  word-break: break-word;
-}
-
-.import-success-banner {
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: rgba(16, 185, 129, 0.14);
-  border: 1px solid rgba(16, 185, 129, 0.3);
-  color: #10b981;
-  font-size: var(--font-size-xs-plus);
-  line-height: 1.35;
-  word-break: break-word;
-}
-
-.import-error-banner {
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: rgba(239, 68, 68, 0.14);
-  border: 1px solid rgba(239, 68, 68, 0.3);
-  color: #ef4444;
-  font-size: var(--font-size-xs-plus);
   line-height: 1.35;
   word-break: break-word;
 }

@@ -13,6 +13,10 @@ interface AccountItemProps {
   isLast?: boolean;
   canReorder?: boolean;
   favoriteTitle?: string;
+  moveUpTitle?: string;
+  moveDownTitle?: string;
+  editTitle?: string;
+  deleteTitle?: string;
   onSelect: () => void;
   onCopy: () => void;
   onToggleFavorite?: () => void;
@@ -30,6 +34,10 @@ export const AccountItem: React.FC<AccountItemProps> = ({
   isLast = false,
   canReorder = true,
   favoriteTitle = "Favorite",
+  moveUpTitle = "Move up",
+  moveDownTitle = "Move down",
+  editTitle = "Edit account",
+  deleteTitle = "Delete account",
   onSelect,
   onCopy,
   onToggleFavorite,
@@ -104,8 +112,8 @@ export const AccountItem: React.FC<AccountItemProps> = ({
                 e.stopPropagation();
                 onMoveUp();
               }}
-              title="Mover arriba"
-              aria-label="Mover arriba"
+              title={moveUpTitle}
+              aria-label={moveUpTitle}
             >
               <IconArrowUp size={14} />
             </button>
@@ -119,8 +127,8 @@ export const AccountItem: React.FC<AccountItemProps> = ({
                 e.stopPropagation();
                 onMoveDown();
               }}
-              title="Mover abajo"
-              aria-label="Mover abajo"
+              title={moveDownTitle}
+              aria-label={moveDownTitle}
             >
               <IconArrowDown size={14} />
             </button>
@@ -133,8 +141,8 @@ export const AccountItem: React.FC<AccountItemProps> = ({
                 e.stopPropagation();
                 onEdit();
               }}
-              title="Editar"
-              aria-label="Editar"
+              title={editTitle}
+              aria-label={editTitle}
             >
               <IconEdit size={14} />
             </button>
@@ -147,8 +155,8 @@ export const AccountItem: React.FC<AccountItemProps> = ({
                 e.stopPropagation();
                 onDelete();
               }}
-              title="Eliminar"
-              aria-label="Eliminar"
+              title={deleteTitle}
+              aria-label={deleteTitle}
             >
               <IconTrash size={14} />
             </button>

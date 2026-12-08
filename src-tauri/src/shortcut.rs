@@ -69,10 +69,6 @@ pub fn setup_global_shortcut(app: &AppHandle, enabled: bool) -> Result<(), Strin
     Ok(())
 }
 
-pub fn register_global_shortcut() -> Result<(), String> {
-    Ok(())
-}
-
 pub fn unregister_global_shortcut(app: &AppHandle) -> Result<(), String> {
     if crate::detect_wayland() || !SHORTCUT_PLUGIN_INITIALIZED.load(Ordering::SeqCst) {
         return Ok(());
@@ -116,10 +112,5 @@ mod tests {
     #[test]
     fn test_default_shortcut_is_ctrl_alt_a() {
         assert_eq!(DEFAULT_SHORTCUT, "Ctrl+Alt+A");
-    }
-
-    #[test]
-    fn test_register_global_shortcut_does_not_panic() {
-        let _ = register_global_shortcut();
     }
 }

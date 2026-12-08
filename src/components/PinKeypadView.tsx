@@ -2,6 +2,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { getTranslation, Language } from "../i18n";
 import { BrandLogo } from "./BrandLogo";
+import { hideWindow } from "../utils/window";
 
 interface PinKeypadViewProps {
   lang: Language;
@@ -84,13 +85,6 @@ export const PinKeypadView: React.FC<PinKeypadViewProps> = ({
     setPin((prev) => (prev.length > 0 ? prev.slice(0, -1) : prev));
   }, [isUnlocking]);
 
-  const handleHide = useCallback(async () => {
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("hide_window");
-    } catch {}
-  }, []);
-
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key >= "0" && e.key <= "9") {
@@ -101,13 +95,13 @@ export const PinKeypadView: React.FC<PinKeypadViewProps> = ({
         handleBackspace();
       } else if (e.key === "Escape") {
         e.preventDefault();
-        void handleHide();
+        void hideWindow();
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleDigit, handleBackspace, handleHide]);
+  }, [handleDigit, handleBackspace]);
 
   return (
     <div
@@ -175,7 +169,8 @@ export const PinKeypadView: React.FC<PinKeypadViewProps> = ({
           className="pin-key-btn backspace-btn"
           disabled={isUnlocking || pin.length === 0}
           onClick={handleBackspace}
-          aria-label="Backspace"
+          aria-label={t.backspaceLabel}
+          title={t.backspaceLabel}
         >
           ⌫
         </button>

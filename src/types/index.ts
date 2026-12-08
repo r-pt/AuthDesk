@@ -12,18 +12,6 @@ export interface AccountCodeDto {
   category?: string | null;
 }
 
-export interface AccountSummaryDto {
-  id: string;
-  issuer: string;
-  account: string;
-  digits: number;
-  period: number;
-  algorithm: string;
-  account_type: string;
-  favorite?: boolean;
-  category?: string | null;
-}
-
 export interface AddAccountReq {
   issuer: string;
   account: string;
@@ -52,11 +40,6 @@ export type Language = "es" | "en";
 export type ThemeMode = "dark" | "light" | "coffee";
 
 export type SettingsTab = "security" | "window" | "appearance" | "data";
-
-export interface QrImageInputDto {
-  name: string;
-  bytes: number[];
-}
 
 export interface ImportFileInputDto {
   name: string;

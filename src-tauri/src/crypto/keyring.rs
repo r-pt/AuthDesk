@@ -78,50 +78,6 @@ pub fn is_keyring_available() -> bool {
     KeyringStorage::new().is_available()
 }
 
-pub fn get_or_create_device_key() -> Result<DeviceKey, AuthDeskError> {
-    KeyringStorage::new().get_or_create_device_key()
-}
-
-pub fn get_device_key() -> Result<Option<DeviceKey>, AuthDeskError> {
-    KeyringStorage::new().get_device_key()
-}
-
-pub fn set_device_key(dk: &DeviceKey) -> Result<(), AuthDeskError> {
-    KeyringStorage::new().set_device_key(dk)
-}
-
-pub fn get_pin_blob() -> Result<Option<PinBlob>, AuthDeskError> {
-    KeyringStorage::new().get_pin_blob()
-}
-
-pub fn set_pin_blob(blob: &PinBlob) -> Result<(), AuthDeskError> {
-    KeyringStorage::new().set_pin_blob(blob)
-}
-
-pub fn delete_pin_blob() -> Result<(), AuthDeskError> {
-    KeyringStorage::new().delete_pin_blob()
-}
-
-pub fn delete_device_key() -> Result<(), AuthDeskError> {
-    KeyringStorage::new().delete_device_key()
-}
-
-pub fn get_passwordless_mk() -> Result<Option<MasterKey>, AuthDeskError> {
-    KeyringStorage::new().get_passwordless_mk()
-}
-
-pub fn set_passwordless_mk(mk: &MasterKey) -> Result<(), AuthDeskError> {
-    KeyringStorage::new().set_passwordless_mk(mk)
-}
-
-pub fn delete_passwordless_mk() -> Result<(), AuthDeskError> {
-    KeyringStorage::new().delete_passwordless_mk()
-}
-
-pub fn clear_keyring() -> Result<(), AuthDeskError> {
-    KeyringStorage::new().clear()
-}
-
 #[derive(Debug, Clone)]
 pub struct KeyringStorage {
     mock_store: Option<Arc<RwLock<HashMap<String, String>>>>,

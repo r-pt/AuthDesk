@@ -2,7 +2,6 @@
 use hmac::{Hmac, Mac};
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
-use std::time::SystemTime;
 use zeroize::Zeroize;
 
 use crate::error::AuthDeskError;
@@ -114,18 +113,6 @@ pub fn generate_totp(
     let res = generate_totp_from_bytes(&secret_bytes, timestamp, algorithm, digits, step);
     secret_bytes.zeroize();
     res
-}
-
-pub fn generate_totp_now(
-    secret_b32: &str,
-    algorithm: Algorithm,
-    digits: u32,
-    step: u64,
-) -> Result<String, AuthDeskError> {
-    let now = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)?
-        .as_secs();
-    generate_totp(secret_b32, now, algorithm, digits, step)
 }
 
 #[cfg(test)]

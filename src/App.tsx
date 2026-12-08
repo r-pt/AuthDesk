@@ -245,7 +245,6 @@ export const App: React.FC = () => {
           passwordless={vaultStatus?.passwordless ?? false}
           resetBackupNotice={resetBackupNotice}
           windowMode={windowMode}
-          normalDecorations={appSettings.window.normal_decorations}
           onToggleWindowMode={handleToggleWindowMode}
           onMinimizeWindow={handleMinimizeWindow}
           onVaultStatusChanged={refreshVaultStatus}
@@ -260,7 +259,6 @@ export const App: React.FC = () => {
           theme={theme}
           lang={lang}
           windowMode={windowMode}
-          normalDecorations={appSettings.window.normal_decorations}
           appSettings={appSettings}
           onUpdateSettings={updateAppSettings}
           onSyncSettings={syncAppSettings}

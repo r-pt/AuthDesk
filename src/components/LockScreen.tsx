@@ -15,6 +15,7 @@ import {
 } from "./Icons";
 import { Language, getTranslation } from "../i18n";
 import { ThemeMode, WindowMode } from "../types";
+import { hideWindow } from "../utils/window";
 
 interface LockScreenProps {
   initialized: boolean;
@@ -25,7 +26,6 @@ interface LockScreenProps {
   passwordless?: boolean;
   resetBackupNotice?: string | null;
   windowMode?: WindowMode;
-  normalDecorations?: boolean;
   onToggleWindowMode?: () => void;
   onMinimizeWindow?: () => void;
   onVaultStatusChanged?: () => void;
@@ -68,23 +68,11 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     setUsePinMode(canUsePin);
   }, [canUsePin]);
 
-  const hidePaletteWindow = async () => {
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("hide_window");
-    } catch {
-      try {
-        const { getCurrentWindow } = await import("@tauri-apps/api/window");
-        await getCurrentWindow().hide();
-      } catch {}
-    }
-  };
-
   useEffect(() => {
     const handleKeyDown = async (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        await hidePaletteWindow();
+        await hideWindow();
       }
     };
     window.addEventListener("keydown", handleKeyDown);

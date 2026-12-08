@@ -34,12 +34,12 @@ import {
   DEFAULT_APP_SETTINGS,
   normalizeWindowMode,
 } from "../types";
+import { hideWindow } from "../utils/window";
 
 export interface PaletteViewProps {
   theme?: ThemeMode;
   lang?: Language;
   windowMode?: WindowMode;
-  normalDecorations?: boolean;
   appSettings?: AppSettingsDto;
   onUpdateSettings?: (next: AppSettingsDto) => Promise<AppSettingsDto>;
   onSyncSettings?: (next: AppSettingsDto) => void;
@@ -253,17 +253,6 @@ export const PaletteView: React.FC<PaletteViewProps> = ({
     window.addEventListener("focus", handleFocus);
     return () => window.removeEventListener("focus", handleFocus);
   }, []);
-
-  const hideWindow = async () => {
-    try {
-      await invoke("hide_window");
-    } catch {
-      try {
-        const { getCurrentWindow } = await import("@tauri-apps/api/window");
-        await getCurrentWindow().hide();
-      } catch {}
-    }
-  };
 
   const copyAndHide = async (code: string) => {
     const hideOnCopy = effectiveSettings.window.hide_on_copy;
@@ -581,6 +570,10 @@ export const PaletteView: React.FC<PaletteViewProps> = ({
                 isLast={!canMoveDown}
                 canReorder={canReorder}
                 favoriteTitle={acc.favorite ? t.unpinFavoriteAction : t.pinFavoriteAction}
+                moveUpTitle={t.moveUp}
+                moveDownTitle={t.moveDown}
+                editTitle={t.editAccount}
+                deleteTitle={t.deleteAccount}
                 onSelect={() => setSelectedIndex(index)}
                 onCopy={() => copyAndHide(acc.code)}
                 onToggleFavorite={() => void handleToggleFavorite(acc.id)}

@@ -7,7 +7,4 @@ pub mod migration;
 pub mod totp;
 
 pub use self::base32::{decode_base32, normalize_base32};
-pub use self::totp::{
-    calculate_remaining_seconds, generate_hotp, generate_totp, generate_totp_from_bytes,
-    generate_totp_now,
-};
+pub use self::totp::{calculate_remaining_seconds, generate_hotp, generate_totp, generate_totp_from_bytes};

@@ -8,7 +8,6 @@ pub mod shortcut;
 pub mod state;
 pub mod storage;
 pub mod tray;
-pub mod vault;
 
 extern crate data_encoding;
 extern crate hmac;
@@ -46,10 +45,6 @@ use tauri_plugin_dialog::DialogExt;
 use zeroize::{Zeroize, Zeroizing};
 
 pub const APP_IDENTIFIER: &str = "com.rod.authdesk";
-#[cfg(test)]
-const POPUP_WIDTH: f64 = 440.0;
-#[cfg(test)]
-const POPUP_HEIGHT: f64 = 580.0;
 
 pub fn resolve_tray_temp_dir_from(
     is_flatpak: bool,
@@ -506,28 +501,6 @@ fn start_window_drag(win: tauri::WebviewWindow) -> Result<(), String> {
 #[tauri::command]
 fn get_window_settings(state: tauri::State<'_, AppState>) -> WindowSettingsDto {
     state.get_window_settings()
-}
-
-#[cfg(test)]
-fn compute_preserved_normal_logical_size(
-    inner_size: Option<tauri::PhysicalSize<u32>>,
-    scale_factor: f64,
-) -> tauri::LogicalSize<f64> {
-    let sf = if scale_factor.is_finite() && scale_factor > 0.0 {
-        scale_factor
-    } else {
-        1.0
-    };
-    match inner_size.filter(|s| s.width > 0 && s.height > 0) {
-        Some(phys) => {
-            let logical = phys.to_logical::<f64>(sf);
-            tauri::LogicalSize::new(
-                logical.width.round().max(POPUP_WIDTH),
-                logical.height.round().max(POPUP_HEIGHT),
-            )
-        }
-        None => tauri::LogicalSize::new(POPUP_WIDTH, POPUP_HEIGHT),
-    }
 }
 
 fn apply_window_mode_flags(
@@ -1591,34 +1564,6 @@ mod tests {
         assert_eq!(
             calculate_popup_coordinates("center", None, wa_pos, wa_size, win_size),
             ((1920 - 420) / 2, 32 + (1000 - 560) / 2)
-        );
-    }
-
-    #[test]
-    fn test_compute_preserved_normal_logical_size() {
-        assert_eq!(
-            compute_preserved_normal_logical_size(Some(tauri::PhysicalSize::new(440, 580)), 1.0),
-            tauri::LogicalSize::new(440.0, 580.0)
-        );
-        assert_eq!(
-            compute_preserved_normal_logical_size(Some(tauri::PhysicalSize::new(880, 1160)), 2.0),
-            tauri::LogicalSize::new(440.0, 580.0)
-        );
-        assert_eq!(
-            compute_preserved_normal_logical_size(Some(tauri::PhysicalSize::new(720, 680)), 1.0),
-            tauri::LogicalSize::new(720.0, 680.0)
-        );
-        assert_eq!(
-            compute_preserved_normal_logical_size(Some(tauri::PhysicalSize::new(200, 300)), 1.0),
-            tauri::LogicalSize::new(440.0, 580.0)
-        );
-        assert_eq!(
-            compute_preserved_normal_logical_size(Some(tauri::PhysicalSize::new(0, 0)), 1.0),
-            tauri::LogicalSize::new(440.0, 580.0)
-        );
-        assert_eq!(
-            compute_preserved_normal_logical_size(None, 0.0),
-            tauri::LogicalSize::new(440.0, 580.0)
         );
     }
 

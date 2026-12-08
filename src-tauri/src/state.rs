@@ -536,23 +536,6 @@ impl AppState {
         self.get_app_settings().window
     }
 
-    pub fn set_window_settings(&self, mut settings: WindowSettingsDto) {
-        if let Ok(norm) = normalize_window_mode(&settings.mode) {
-            settings.mode = norm.to_string();
-        } else {
-            settings.mode = "popup".to_string();
-        }
-        if let Ok(norm_pos) = normalize_popup_position(&settings.popup_position) {
-            settings.popup_position = norm_pos.to_string();
-        } else {
-            settings.popup_position = "top-right".to_string();
-        }
-        let _ = self.mutate_and_persist_settings(|next| {
-            next.window = settings;
-            Ok(())
-        });
-    }
-
     pub fn set_window_mode(&self, mode: &str) -> Result<(), AuthDeskError> {
         let normalized = normalize_window_mode(mode)?;
         self.mutate_and_persist_settings(|next| {
