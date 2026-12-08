@@ -14,6 +14,7 @@
     "windows": [
       {
         "label": "palette",
+        "create": false,
         "title": "AuthDesk",
         "width": 440,
         "height": 580,

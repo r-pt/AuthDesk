@@ -1027,6 +1027,55 @@ pub fn toggle_palette_window(app: &tauri::AppHandle) {
     }
 }
 
+/// Decide si la ventana debe ser opaca. WebKitGTK sin aceleración GL (caso del
+/// runtime GNOME 51 de Flatpak: "No available configurations for the given
+/// pixel format") deja invisible una ventana transparente, así que allí se
+/// crea opaca. Se puede forzar con AUTHDESK_OPAQUE=1 / AUTHDESK_TRANSPARENT=1.
+pub fn should_use_opaque_window(
+    opaque_env: Option<&str>,
+    transparent_env: Option<&str>,
+    in_flatpak: bool,
+) -> bool {
+    if opaque_env == Some("1") {
+        return true;
+    }
+    if transparent_env == Some("1") {
+        return false;
+    }
+    in_flatpak
+}
+
+fn create_palette_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if app.get_webview_window("palette").is_some() {
+        return Ok(());
+    }
+    let Some(window_cfg) = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == "palette")
+        .cloned()
+    else {
+        return Ok(());
+    };
+    let opaque = should_use_opaque_window(
+        std::env::var("AUTHDESK_OPAQUE").ok().as_deref(),
+        std::env::var("AUTHDESK_TRANSPARENT").ok().as_deref(),
+        autostart::is_flatpak(),
+    );
+    let mut builder =
+        tauri::WebviewWindowBuilder::from_config(app, &window_cfg)?.transparent(!opaque);
+    if opaque {
+        builder = builder.initialization_script(
+            "(function(){var a=function(){document.documentElement.classList.add('opaque-window')};\
+             if(document.documentElement){a()}else{document.addEventListener('readystatechange',a)}})();",
+        );
+    }
+    builder.build()?;
+    Ok(())
+}
+
 pub fn run() {
     let start_hidden = std::env::args().any(|a| a == "--hidden");
     let app = tauri::Builder::default()
@@ -1078,6 +1127,7 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
+            create_palette_window(app.handle())?;
             let state = app.state::<AppState>();
             let _ = state.auto_unlock_if_passwordless();
             state.record_activity();
@@ -1286,6 +1336,15 @@ mod tests {
             assert!(code_dto.seconds_remaining <= code_dto.period);
             assert!(code_dto.seconds_remaining >= 1);
         }
+    }
+
+    #[test]
+    fn test_opaque_window_decision() {
+        assert!(should_use_opaque_window(None, None, true));
+        assert!(!should_use_opaque_window(None, None, false));
+        assert!(should_use_opaque_window(Some("1"), None, false));
+        assert!(!should_use_opaque_window(None, Some("1"), true));
+        assert!(should_use_opaque_window(Some("1"), Some("1"), false));
     }
 
     #[test]

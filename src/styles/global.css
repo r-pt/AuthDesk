@@ -146,6 +146,21 @@ html, body {
   box-sizing: border-box;
 }
 
+/* Ventana opaca (Flatpak/sin GL): sin esquinas redondeadas ni sombra. */
+html.opaque-window,
+html.opaque-window body,
+html.opaque-window #root {
+  background: #242628 !important;
+  background-color: #242628 !important;
+}
+
+html.opaque-window .palette-container,
+html.opaque-window .settings-modal-backdrop,
+html.opaque-window .settings-modal-dialog {
+  border-radius: 0;
+  box-shadow: none;
+}
+
 .palette-container {
   width: 100%;
   height: 100%;
