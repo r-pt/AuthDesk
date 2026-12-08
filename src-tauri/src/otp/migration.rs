@@ -953,11 +953,12 @@ fn decode_qr_payloads_from_bytes(
 
     if !grids.is_empty() {
         let total = grids.len();
+        let mut first_pass_skipped = Vec::new();
         for (grid_idx, grid) in grids.into_iter().enumerate() {
             match grid.decode() {
                 Ok((_meta, content)) => decoded_contents.push(Zeroizing::new(content)),
                 Err(_) if total > 1 => {
-                    skipped.push(ImportSkippedItemDto {
+                    first_pass_skipped.push(ImportSkippedItemDto {
                         source: format!("{} (QR #{})", safe_name, grid_idx + 1),
                         reason: "Se detectó un patrón QR pero no pudo decodificarse".to_string(),
                     });
@@ -965,10 +966,10 @@ fn decode_qr_payloads_from_bytes(
                 Err(_) => {}
             }
         }
-        if decoded_contents.is_empty() && total == 1 {
-            return Err("Se detectó un patrón QR pero no pudo decodificarse".to_string());
+        if !decoded_contents.is_empty() {
+            skipped.extend(first_pass_skipped);
+            return Ok(decoded_contents);
         }
-        return Ok(decoded_contents);
     }
 
     let padded = pad_white_border(&luma, 16);
@@ -1594,5 +1595,29 @@ mod tests {
             encode_export_qr_batches(&[]),
             Err(AuthDeskError::InvalidParameter(_))
         ));
+    }
+
+    #[test]
+    fn test_decode_qr_without_quiet_zone_falls_back_to_padding() {
+        let uri = "otpauth://totp/PaddingTest:user@example.com?secret=JBSWY3DPEHPK3PXP&issuer=PaddingTest";
+        let qr = QrCode::new(uri.as_bytes())
+            .unwrap()
+            .render::<Luma<u8>>()
+            .min_dimensions(200, 200)
+            .quiet_zone(false)
+            .build();
+        let mut png_bytes = Vec::new();
+        DynamicImage::ImageLuma8(qr)
+            .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+            .unwrap();
+
+        let parsed = parse_import_qr_images(&[QrImageInputDto {
+            name: "no_quiet_zone.png".to_string(),
+            bytes: png_bytes,
+        }])
+        .unwrap();
+        assert_eq!(parsed.accounts.len(), 1);
+        assert_eq!(parsed.accounts[0].issuer, "PaddingTest");
+        assert_eq!(parsed.accounts[0].account, "user@example.com");
     }
 }

@@ -541,6 +541,14 @@ pub struct ResetVaultResultDto {
     pub backup_path: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EncryptedBackupSaveResultDto {
+    pub saved: bool,
+    pub path: Option<String>,
+    pub filename: String,
+    pub account_count: usize,
+}
+
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct AddAccountDto {

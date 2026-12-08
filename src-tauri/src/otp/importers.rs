@@ -114,7 +114,7 @@ fn parse_algorithm_opt(raw: Option<&str>, source_label: &str) -> Result<Algorith
 fn parse_digits_opt(val: Option<&Value>, source_label: &str) -> Result<u32, ImportSkippedItemDto> {
     let parsed = match val {
         None | Some(Value::Null) => 6,
-        Some(Value::Number(n)) => n.as_u64().unwrap_or(0) as u32,
+        Some(Value::Number(n)) => n.as_u64().and_then(|v| u32::try_from(v).ok()).unwrap_or(0),
         Some(Value::String(s)) if s.trim().is_empty() => 6,
         Some(Value::String(s)) => s.trim().parse::<u32>().unwrap_or(0),
         _ => 0,
@@ -751,6 +751,7 @@ fn parse_csv_text(
         &headers,
         &["login_username", "username", "account", "email", "user", "label"],
     );
+    let type_idx = find_csv_col(&headers, &["type", "tokentype", "otp_type"]);
     let algo_idx = find_csv_col(&headers, &["algorithm", "algo"]);
     let digits_idx = find_csv_col(&headers, &["digits"]);
     let period_idx = find_csv_col(&headers, &["period"]);
@@ -786,6 +787,20 @@ fn parse_csv_text(
         } else {
             format!("{} ({})", file_name, label)
         };
+
+        if let Some(t_val) = type_idx
+            .and_then(|i| row.get(i))
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            if !t_val.eq_ignore_ascii_case("totp") && !t_val.eq_ignore_ascii_case("login") {
+                skipped.push(ImportSkippedItemDto {
+                    source: src,
+                    reason: format!("Tipo '{}' no soportado (solo TOTP)", t_val.to_uppercase()),
+                });
+                continue;
+            }
+        }
 
         let lower = raw_secret.to_ascii_lowercase();
         if lower.starts_with("otpauth://")
@@ -878,10 +893,21 @@ fn parse_text_uris(
     skipped: &mut Vec<ImportSkippedItemDto>,
 ) -> String {
     let mut parsed_any = false;
-    let is_ente = text.to_ascii_lowercase().contains("ente");
+    let mut is_ente = false;
     for (idx, raw_line) in text.lines().enumerate() {
         let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            if trimmed
+                .trim_start_matches('#')
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with("ente")
+            {
+                is_ente = true;
+            }
             continue;
         }
         parsed_any = true;
@@ -1035,15 +1061,14 @@ pub fn parse_import_files(files: &[ImportFileInputDto]) -> Result<ParsedImportBa
             continue;
         }
 
-        let looks_uri_text = ext == "txt"
-            || trimmed
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty() && !l.starts_with('#'))
-                .any(|l| {
-                    let low = l.to_ascii_lowercase();
-                    low.starts_with("otpauth://") || low.starts_with("otpauth-migration://")
-                });
+        let looks_uri_text = trimmed
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .any(|l| {
+                let low = l.to_ascii_lowercase();
+                low.starts_with("otpauth://") || low.starts_with("otpauth-migration://")
+            });
 
         if looks_uri_text {
             let fmt = parse_text_uris(text.as_str(), &safe_name, &mut accounts, &mut skipped);
@@ -1242,5 +1267,37 @@ otpauth://totp/AWS:root@aws.com?secret=GEZDGNBVGY3TQOJQ&issuer=AWS\n";
         let batch_qr = parse_import_files(&[pasted_file]).unwrap();
         assert_eq!(batch_qr.accounts.len(), 1);
         assert_eq!(batch_qr.accounts[0].issuer, "PasteTest");
+    }
+
+    #[test]
+    fn test_csv_hotp_rejected_digits_u32_overflow_and_ente_false_positive() {
+        let csv_with_hotp = "type,issuer,account,secret\n\
+HOTP,Legacy,user@legacy.io,JBSWY3DPEHPK3PXP\n\
+TOTP,Modern,user@modern.io,GEZDGNBVGY3TQOJQ\n";
+        let csv_batch = parse_import_files(&[make_file("mixed.csv", csv_with_hotp)]).unwrap();
+        assert_eq!(csv_batch.accounts.len(), 1);
+        assert_eq!(csv_batch.accounts[0].issuer, "Modern");
+        assert_eq!(csv_batch.skipped.len(), 1);
+        assert!(csv_batch.skipped[0].reason.contains("HOTP"));
+
+        let overflow_json = r#"[{
+            "issuer": "OverflowTest",
+            "account": "u@x.io",
+            "secret": "JBSWY3DPEHPK3PXP",
+            "digits": 4294967302
+        }]"#;
+        let overflow_batch = parse_import_files(&[make_file("overflow.json", overflow_json)]).unwrap();
+        assert_eq!(overflow_batch.accounts.len(), 0);
+        assert_eq!(overflow_batch.skipped.len(), 1);
+
+        let plain_txt = "otpauth://totp/Entertainment:u@ent.io?secret=JBSWY3DPEHPK3PXP&issuer=Entertainment\n";
+        let txt_batch = parse_import_files(&[make_file("plain.txt", plain_txt)]).unwrap();
+        assert_eq!(txt_batch.detected_format.as_deref(), Some("otpauth_uris"));
+        assert_eq!(txt_batch.accounts.len(), 1);
+
+        let csv_in_txt = "issuer,account,secret\nGitHub,u@gh.com,JBSWY3DPEHPK3PXP\n";
+        let csv_txt_batch = parse_import_files(&[make_file("accounts.txt", csv_in_txt)]).unwrap();
+        assert_eq!(csv_txt_batch.detected_format.as_deref(), Some("generic_csv"));
+        assert_eq!(csv_txt_batch.accounts.len(), 1);
     }
 }

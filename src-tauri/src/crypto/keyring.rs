@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::crypto::aead::MasterKey;
 use crate::error::AuthDeskError;
@@ -171,18 +171,18 @@ impl KeyringStorage {
         }
     }
 
-    fn get_raw(&self, key: &str) -> Result<Option<String>, AuthDeskError> {
+    fn get_raw(&self, key: &str) -> Result<Option<Zeroizing<String>>, AuthDeskError> {
         if self.force_unavailable.load(Ordering::SeqCst) {
             return Err(AuthDeskError::Vault("Keyring unavailable".to_string()));
         }
         if let Some(store) = &self.mock_store {
             let map = store.read().unwrap();
-            return Ok(map.get(key).cloned());
+            return Ok(map.get(key).cloned().map(Zeroizing::new));
         }
         let entry = keyring::Entry::new(KEYRING_SERVICE, key)
             .map_err(|e| AuthDeskError::Vault(format!("Keyring error: {}", e)))?;
         match entry.get_password() {
-            Ok(pass) => Ok(Some(pass)),
+            Ok(pass) => Ok(Some(Zeroizing::new(pass))),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(AuthDeskError::Vault(format!("Keyring get error: {}", e))),
         }
@@ -236,9 +236,11 @@ impl KeyringStorage {
     pub fn get_device_key(&self) -> Result<Option<DeviceKey>, AuthDeskError> {
         match self.get_raw(KEYRING_DEVICE_KEY)? {
             Some(b64) => {
-                let bytes = BASE64
-                    .decode(b64.as_bytes())
-                    .map_err(|e| AuthDeskError::Vault(format!("Invalid device key base64: {}", e)))?;
+                let bytes = Zeroizing::new(
+                    BASE64
+                        .decode(b64.as_bytes())
+                        .map_err(|e| AuthDeskError::Vault(format!("Invalid device key base64: {}", e)))?,
+                );
                 if bytes.len() != 32 {
                     return Err(AuthDeskError::Vault("Device key invalid length".to_string()));
                 }
@@ -251,7 +253,7 @@ impl KeyringStorage {
     }
 
     pub fn set_device_key(&self, dk: &DeviceKey) -> Result<(), AuthDeskError> {
-        let b64 = BASE64.encode(dk.as_bytes());
+        let b64 = Zeroizing::new(BASE64.encode(dk.as_bytes()));
         self.set_raw(KEYRING_DEVICE_KEY, &b64)
     }
 
@@ -283,9 +285,11 @@ impl KeyringStorage {
     pub fn get_passwordless_mk(&self) -> Result<Option<MasterKey>, AuthDeskError> {
         match self.get_raw(KEYRING_PASSWORDLESS_MK)? {
             Some(b64) => {
-                let bytes = BASE64
-                    .decode(b64.as_bytes())
-                    .map_err(|e| AuthDeskError::Vault(format!("Invalid passwordless MK base64: {}", e)))?;
+                let bytes = Zeroizing::new(
+                    BASE64
+                        .decode(b64.as_bytes())
+                        .map_err(|e| AuthDeskError::Vault(format!("Invalid passwordless MK base64: {}", e)))?,
+                );
                 if bytes.len() != 32 {
                     return Err(AuthDeskError::Vault("Passwordless MK invalid length".to_string()));
                 }
@@ -298,7 +302,7 @@ impl KeyringStorage {
     }
 
     pub fn set_passwordless_mk(&self, mk: &MasterKey) -> Result<(), AuthDeskError> {
-        let b64 = BASE64.encode(mk.as_bytes());
+        let b64 = Zeroizing::new(BASE64.encode(mk.as_bytes()));
         self.set_raw(KEYRING_PASSWORDLESS_MK, &b64)
     }
 

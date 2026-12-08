@@ -2,7 +2,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 use data_encoding::BASE64;
 use rand::RngCore;
 use zeroize::{Zeroize, Zeroizing};
@@ -27,8 +27,8 @@ use crate::otp::migration::{
 };
 use crate::otp::totp::{calculate_remaining_seconds, generate_totp};
 use crate::storage::atomic::{
-    atomic_write_file, default_vault_path, ensure_vault_dir, harden_file_permissions,
-    safe_read_file,
+    atomic_write_file, backup_path_for, default_vault_path, ensure_vault_dir,
+    harden_file_permissions, safe_read_file,
 };
 use crate::storage::settings_file::{
     default_settings_path, load_settings_or_default, save_settings_atomic,
@@ -210,6 +210,10 @@ pub struct AppState {
     pub pin_failed_attempts: AtomicU32,
     pub keyring: KeyringStorage,
     pub settings: RwLock<AppSettingsDto>,
+    pub settings_write_lock: Mutex<()>,
+    pub vault_write_lock: Mutex<()>,
+    pub cached_passwordless: AtomicBool,
+    pub cached_pin_enabled: AtomicBool,
     pub last_window_op_ms: AtomicU64,
     pub suppress_auto_hide: AtomicBool,
     pub last_activity_ms: AtomicU64,
@@ -253,6 +257,10 @@ impl AppState {
             pin_failed_attempts: AtomicU32::new(0),
             keyring: KeyringStorage::new(),
             settings: RwLock::new(AppSettingsDto::default()),
+            settings_write_lock: Mutex::new(()),
+            vault_write_lock: Mutex::new(()),
+            cached_passwordless: AtomicBool::new(false),
+            cached_pin_enabled: AtomicBool::new(false),
             last_window_op_ms: AtomicU64::new(0),
             suppress_auto_hide: AtomicBool::new(false),
             last_activity_ms: AtomicU64::new(Self::current_epoch_ms()),
@@ -270,7 +278,7 @@ impl AppState {
 
     pub fn with_paths(vault_path: PathBuf, settings_path: PathBuf) -> Self {
         let loaded_settings = load_settings_or_default(&settings_path);
-        Self {
+        let state = Self {
             vault_path,
             settings_path,
             accounts: RwLock::new(Vec::new()),
@@ -279,11 +287,17 @@ impl AppState {
             pin_failed_attempts: AtomicU32::new(0),
             keyring: KeyringStorage::new(),
             settings: RwLock::new(loaded_settings),
+            settings_write_lock: Mutex::new(()),
+            vault_write_lock: Mutex::new(()),
+            cached_passwordless: AtomicBool::new(false),
+            cached_pin_enabled: AtomicBool::new(false),
             last_window_op_ms: AtomicU64::new(0),
             suppress_auto_hide: AtomicBool::new(false),
             last_activity_ms: AtomicU64::new(Self::current_epoch_ms()),
             clipboard_gen: AtomicU64::new(0),
-        }
+        };
+        state.refresh_vault_flags();
+        state
     }
 
 
@@ -362,27 +376,41 @@ impl AppState {
         self.master_key.read().map(|mk| mk.is_none()).unwrap_or(true)
     }
 
+    pub fn refresh_vault_flags(&self) {
+        let _ = self.is_passwordless();
+        let _ = self.is_pin_enabled();
+    }
+
     pub fn is_passwordless(&self) -> bool {
-        if !self.vault_path.exists() {
-            return false;
-        }
-        if let Ok(bytes) = safe_read_file(&self.vault_path) {
+        let val = if !self.vault_path.exists() {
+            false
+        } else if let Ok(bytes) = safe_read_file(&self.vault_path) {
             serde_json::from_slice::<VaultEnvelope>(&bytes)
                 .map(|e| e.passwordless)
                 .unwrap_or(false)
         } else {
             false
-        }
+        };
+        self.cached_passwordless.store(val, Ordering::SeqCst);
+        val
     }
 
     pub fn is_pin_enabled(&self) -> bool {
-        self.keyring.is_available()
+        let val = self.keyring.is_available()
             && self.vault_path.exists()
-            && self.keyring.get_pin_blob().map(|b| b.is_some()).unwrap_or(false)
+            && self
+                .keyring
+                .get_pin_blob()
+                .map(|b| b.is_some())
+                .unwrap_or(false);
+        self.cached_pin_enabled.store(val, Ordering::SeqCst);
+        val
     }
 
     pub fn can_lock_vault(&self) -> bool {
-        self.vault_path.exists() && (!self.is_passwordless() || self.is_pin_enabled())
+        self.vault_path.exists()
+            && (!self.cached_passwordless.load(Ordering::SeqCst)
+                || self.cached_pin_enabled.load(Ordering::SeqCst))
     }
 
     pub fn get_vault_status(&self) -> VaultStatusDto {
@@ -456,18 +484,31 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    fn mutate_and_persist_settings<F>(&self, mutator: F) -> Result<AppSettingsDto, AuthDeskError>
+    where
+        F: FnOnce(&mut AppSettingsDto) -> Result<(), AuthDeskError>,
+    {
+        let _write_guard = self
+            .settings_write_lock
+            .lock()
+            .map_err(|_| AuthDeskError::LockPoisoned)?;
+        let mut next = self.settings.read()?.clone();
+        mutator(&mut next)?;
+        next.validate_and_normalize()?;
+        save_settings_atomic(&self.settings_path, &next)?;
+        let mut lock = self.settings.write()?;
+        *lock = next.clone();
+        Ok(next)
+    }
+
     pub fn update_app_settings(
         &self,
-        mut settings: AppSettingsDto,
+        settings: AppSettingsDto,
     ) -> Result<AppSettingsDto, AuthDeskError> {
-        settings.validate_and_normalize()?;
-        save_settings_atomic(&self.settings_path, &settings)?;
-        if let Ok(mut lock) = self.settings.write() {
-            *lock = settings.clone();
-            Ok(settings)
-        } else {
-            Err(AuthDeskError::LockPoisoned)
-        }
+        self.mutate_and_persist_settings(|current| {
+            *current = settings;
+            Ok(())
+        })
     }
 
     pub fn update_startup_settings(
@@ -475,17 +516,19 @@ impl AppState {
         autostart_enabled: bool,
         start_hidden: bool,
     ) -> Result<(), AuthDeskError> {
-        let mut next = self.get_app_settings();
-        next.startup.autostart_enabled = autostart_enabled;
-        next.startup.start_hidden = start_hidden;
-        self.update_app_settings(next)?;
+        self.mutate_and_persist_settings(|next| {
+            next.startup.autostart_enabled = autostart_enabled;
+            next.startup.start_hidden = start_hidden;
+            Ok(())
+        })?;
         Ok(())
     }
 
     pub fn update_shortcut_enabled(&self, enabled: bool) -> Result<(), AuthDeskError> {
-        let mut next = self.get_app_settings();
-        next.shortcut.enabled = enabled;
-        self.update_app_settings(next)?;
+        self.mutate_and_persist_settings(|next| {
+            next.shortcut.enabled = enabled;
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -504,54 +547,61 @@ impl AppState {
         } else {
             settings.popup_position = "top-right".to_string();
         }
-        let mut next = self.get_app_settings();
-        next.window = settings;
-        let _ = self.update_app_settings(next);
+        let _ = self.mutate_and_persist_settings(|next| {
+            next.window = settings;
+            Ok(())
+        });
     }
 
     pub fn set_window_mode(&self, mode: &str) -> Result<(), AuthDeskError> {
         let normalized = normalize_window_mode(mode)?;
-        let mut next = self.get_app_settings();
-        next.window.mode = normalized.to_string();
-        self.update_app_settings(next)?;
+        self.mutate_and_persist_settings(|next| {
+            next.window.mode = normalized.to_string();
+            Ok(())
+        })?;
         Ok(())
     }
 
     pub fn set_popup_position(&self, pos: &str) -> Result<(), AuthDeskError> {
         let normalized = normalize_popup_position(pos)?;
-        let mut next = self.get_app_settings();
-        next.window.popup_position = normalized.to_string();
-        self.update_app_settings(next)?;
+        self.mutate_and_persist_settings(|next| {
+            next.window.popup_position = normalized.to_string();
+            Ok(())
+        })?;
         Ok(())
     }
 
     pub fn set_always_on_top(&self, enabled: bool) -> Result<(), AuthDeskError> {
-        let mut next = self.get_app_settings();
-        next.window.always_on_top = enabled;
-        self.update_app_settings(next)?;
+        self.mutate_and_persist_settings(|next| {
+            next.window.always_on_top = enabled;
+            Ok(())
+        })?;
         Ok(())
     }
 
     pub fn set_auto_hide_on_blur(&self, enabled: bool) -> Result<(), AuthDeskError> {
-        let mut next = self.get_app_settings();
-        next.window.auto_hide_on_blur = enabled;
-        self.update_app_settings(next)?;
+        self.mutate_and_persist_settings(|next| {
+            next.window.auto_hide_on_blur = enabled;
+            Ok(())
+        })?;
         Ok(())
     }
 
     pub fn set_window_resizable(&self, resizable: bool) -> Result<(), AuthDeskError> {
-        let mut next = self.get_app_settings();
-        next.window.resizable = resizable;
-        self.update_app_settings(next)?;
+        self.mutate_and_persist_settings(|next| {
+            next.window.resizable = resizable;
+            Ok(())
+        })?;
         Ok(())
     }
 
     pub fn set_normal_window_size(&self, width: u32, height: u32) -> Result<AppSettingsDto, AuthDeskError> {
         let (nw, nh) = clamp_normal_size(width, height);
-        let mut next = self.get_app_settings();
-        next.window.normal_width = nw;
-        next.window.normal_height = nh;
-        self.update_app_settings(next)
+        self.mutate_and_persist_settings(|next| {
+            next.window.normal_width = nw;
+            next.window.normal_height = nh;
+            Ok(())
+        })
     }
 
     pub fn reset_normal_window_size(&self) -> Result<AppSettingsDto, AuthDeskError> {
@@ -559,6 +609,15 @@ impl AppState {
     }
 
     pub fn init_vault_passwordless(&self) -> Result<(), AuthDeskError> {
+        let _vault_guard = self
+            .vault_write_lock
+            .lock()
+            .map_err(|_| AuthDeskError::LockPoisoned)?;
+        if self.vault_path.exists() {
+            return Err(AuthDeskError::Vault(
+                "La bóveda ya está inicializada".to_string(),
+            ));
+        }
         if !self.keyring.is_available() {
             return Err(AuthDeskError::Vault(
                 "Keyring del sistema no disponible: use una contraseña maestra".to_string(),
@@ -597,6 +656,8 @@ impl AppState {
         atomic_write_file(&self.vault_path, &json)?;
 
         *self.master_key.write()? = Some(mk);
+        self.cached_passwordless.store(true, Ordering::SeqCst);
+        self.cached_pin_enabled.store(false, Ordering::SeqCst);
         self.record_activity();
         Ok(())
     }
@@ -613,6 +674,7 @@ impl AppState {
             .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
         env.validate()?;
 
+        self.cached_passwordless.store(env.passwordless, Ordering::SeqCst);
         if !env.passwordless {
             return Ok(false);
         }
@@ -636,6 +698,8 @@ impl AppState {
         let payload = decrypt_envelope_payload(&env, &mk)?;
         *self.accounts.write()? = payload.accounts;
         *self.master_key.write()? = Some(mk);
+        self.cached_passwordless.store(true, Ordering::SeqCst);
+        self.cached_pin_enabled.store(false, Ordering::SeqCst);
         self.record_activity();
         Ok(true)
     }
@@ -651,8 +715,13 @@ impl AppState {
             ));
         }
 
+        let _vault_guard = self
+            .vault_write_lock
+            .lock()
+            .map_err(|_| AuthDeskError::LockPoisoned)?;
+
         if !self.vault_path.exists() {
-            return self.init_vault(new_password);
+            return self.init_vault_inner(new_password);
         }
 
         let bytes = safe_read_file(&self.vault_path)?;
@@ -660,10 +729,22 @@ impl AppState {
             .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
         env.validate()?;
 
+        let pin_enabled = self.is_pin_enabled();
         let old_mk = if env.passwordless {
+            if pin_enabled {
+                if self.is_locked() {
+                    return Err(AuthDeskError::Vault(
+                        "Debe desbloquear la bóveda antes de configurar una contraseña maestra".to_string(),
+                    ));
+                }
+                let pin = current_password.ok_or_else(|| {
+                    AuthDeskError::Vault("Credenciales inválidas: se requiere el PIN".to_string())
+                })?;
+                let _ = self.verify_pin_blob(pin, false, true)?;
+            }
             if let Some(existing_mk) = self.master_key.read()?.as_ref() {
                 existing_mk.clone()
-            } else if !self.is_pin_enabled() && self.keyring.is_available() {
+            } else if !pin_enabled && self.keyring.is_available() {
                 self.keyring.get_passwordless_mk()?.ok_or_else(|| {
                     AuthDeskError::Vault(
                         "No se encontró la clave de la bóveda en el keyring del sistema".to_string(),
@@ -682,7 +763,7 @@ impl AppState {
         };
 
         let payload_obj = decrypt_envelope_payload(&env, &old_mk)?;
-        let mk = if !self.is_pin_enabled() {
+        let mk = if !pin_enabled {
             drop(old_mk);
             generate_master_key()
         } else {
@@ -711,22 +792,31 @@ impl AppState {
         let json = serde_json::to_vec_pretty(&updated_env)
             .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
         atomic_write_file(&self.vault_path, &json)?;
+        // Second write rotates vault.enc.bak so it no longer retains the old-credential envelope.
         atomic_write_file(&self.vault_path, &json)?;
 
         let _ = self.keyring.delete_passwordless_mk();
         *self.accounts.write()? = payload_obj.accounts;
         *self.master_key.write()? = Some(mk);
+        self.cached_passwordless.store(false, Ordering::SeqCst);
+        self.cached_pin_enabled.store(pin_enabled, Ordering::SeqCst);
         self.record_activity();
         Ok(())
     }
 
     pub fn remove_master_password(&self, current_password: &str) -> Result<(), AuthDeskError> {
+        let _vault_guard = self
+            .vault_write_lock
+            .lock()
+            .map_err(|_| AuthDeskError::LockPoisoned)?;
+
         let bytes = safe_read_file(&self.vault_path)?;
         let env: VaultEnvelope = serde_json::from_slice(&bytes)
             .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
         env.validate()?;
 
         if env.passwordless {
+            self.cached_passwordless.store(true, Ordering::SeqCst);
             return Ok(());
         }
 
@@ -763,10 +853,12 @@ impl AppState {
             .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
         self.keyring.set_passwordless_mk(&mk)?;
         atomic_write_file(&self.vault_path, &json)?;
+        // Second write rotates vault.enc.bak so it no longer retains the old-credential envelope.
         atomic_write_file(&self.vault_path, &json)?;
 
         *self.accounts.write()? = payload_obj.accounts;
         *self.master_key.write()? = Some(mk);
+        self.cached_passwordless.store(true, Ordering::SeqCst);
         let _ = self.disable_pin();
         self.record_activity();
         Ok(())
@@ -781,6 +873,10 @@ impl AppState {
     }
 
     pub fn load_demo_accounts(&self) -> Result<usize, AuthDeskError> {
+        let _vault_guard = self
+            .vault_write_lock
+            .lock()
+            .map_err(|_| AuthDeskError::LockPoisoned)?;
         if self.is_locked() {
             return Err(AuthDeskError::Vault("Bóveda bloqueada".to_string()));
         }
@@ -829,6 +925,7 @@ impl AppState {
         ];
 
         let mut accounts = self.accounts.write()?;
+        let prev_len = accounts.len();
         let mut added_count = 0;
 
         for (issuer, account, secret, algo, digits, period) in demo_specs {
@@ -859,12 +956,24 @@ impl AppState {
 
         drop(accounts);
         if added_count > 0 {
-            self.persist_accounts_if_vault_exists()?;
+            if let Err(err) = self.persist_accounts_if_vault_exists() {
+                if let Ok(mut guard) = self.accounts.write() {
+                    for acc in guard[prev_len..].iter_mut() {
+                        acc.secret.zeroize();
+                    }
+                    guard.truncate(prev_len);
+                }
+                return Err(err);
+            }
         }
         Ok(added_count)
     }
 
     pub fn remove_demo_accounts(&self) -> Result<usize, AuthDeskError> {
+        let _vault_guard = self
+            .vault_write_lock
+            .lock()
+            .map_err(|_| AuthDeskError::LockPoisoned)?;
         if self.is_locked() {
             return Err(AuthDeskError::Vault("Bóveda bloqueada".to_string()));
         }
@@ -878,6 +987,7 @@ impl AppState {
         ];
 
         let mut accounts = self.accounts.write()?;
+        let prev_accounts = accounts.clone();
         let initial_len = accounts.len();
 
         accounts.retain(|a| {
@@ -892,30 +1002,35 @@ impl AppState {
         drop(accounts);
 
         if removed_count > 0 {
-            self.persist_accounts_if_vault_exists()?;
+            if let Err(err) = self.persist_accounts_if_vault_exists() {
+                if let Ok(mut guard) = self.accounts.write() {
+                    *guard = prev_accounts;
+                }
+                return Err(err);
+            }
+        }
+        for mut acc in prev_accounts {
+            acc.secret.zeroize();
         }
         Ok(removed_count)
     }
 
 
-    pub fn init_vault(&self, password: &str) -> Result<(), AuthDeskError> {
-        if password.is_empty() {
-            return Err(AuthDeskError::Vault("La contraseña no puede estar vacía".to_string()));
+    fn init_vault_inner(&self, password: &str) -> Result<(), AuthDeskError> {
+        if password.trim().len() < 8 {
+            return Err(AuthDeskError::Vault(
+                "La contraseña debe tener al menos 8 caracteres".to_string(),
+            ));
+        }
+        if self.vault_path.exists() {
+            return Err(AuthDeskError::Vault(
+                "La bóveda ya está inicializada".to_string(),
+            ));
         }
 
         let mk = generate_master_key();
-        let salt = generate_salt();
-        let params = Argon2Params::default();
-        let kek = derive_kek(password, &salt, &params)?;
-
-        let mk_aad = compute_wrapped_key_aad(
-            VAULT_VERSION,
-            params.m_cost_kib,
-            params.t_cost,
-            params.p_cost,
-            &salt,
-        );
-        let (mk_ct, mk_nonce) = encrypt_master_key(&mk, &kek, &mk_aad)?;
+        let (kdf, wrapped_master_key) =
+            wrap_envelope_master_key(VAULT_VERSION, password, &mk)?;
 
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
@@ -926,32 +1041,16 @@ impl AppState {
             version: VAULT_VERSION,
             accounts,
         };
-        let mut payload_bytes = serde_json::to_vec(&payload_obj)
-            .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
-        let payload_aad = compute_payload_aad(VAULT_VERSION, now);
-        let (payload_ct, payload_nonce) = encrypt_payload(&payload_bytes, &mk, &payload_aad)?;
-        payload_bytes.zeroize();
+        let payload = encrypt_envelope_payload(VAULT_VERSION, now, &payload_obj, &mk)?;
 
         let env = VaultEnvelope {
             magic: VAULT_MAGIC.to_string(),
             version: VAULT_VERSION,
             created_at: now,
             updated_at: now,
-            kdf: KdfConfig {
-                algorithm: KDF_ALGO_ARGON2ID.to_string(),
-                m_cost_kib: params.m_cost_kib,
-                t_cost: params.t_cost,
-                p_cost: params.p_cost,
-                salt_b64: BASE64.encode(&salt),
-            },
-            wrapped_master_key: EncryptedBlob {
-                nonce_b64: BASE64.encode(&mk_nonce),
-                ciphertext_b64: BASE64.encode(&mk_ct),
-            },
-            payload: EncryptedBlob {
-                nonce_b64: BASE64.encode(&payload_nonce),
-                ciphertext_b64: BASE64.encode(&payload_ct),
-            },
+            kdf,
+            wrapped_master_key,
+            payload,
             passwordless: false,
         };
 
@@ -961,8 +1060,18 @@ impl AppState {
         atomic_write_file(&self.vault_path, &json)?;
 
         *self.master_key.write()? = Some(mk);
+        self.cached_passwordless.store(false, Ordering::SeqCst);
+        self.cached_pin_enabled.store(false, Ordering::SeqCst);
         self.record_activity();
         Ok(())
+    }
+
+    pub fn init_vault(&self, password: &str) -> Result<(), AuthDeskError> {
+        let _vault_guard = self
+            .vault_write_lock
+            .lock()
+            .map_err(|_| AuthDeskError::LockPoisoned)?;
+        self.init_vault_inner(password)
     }
 
     pub fn unlock_vault(&self, password: &str) -> Result<(), AuthDeskError> {
@@ -971,55 +1080,116 @@ impl AppState {
             .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
         env.validate()?;
 
-        let salt = BASE64
-            .decode(env.kdf.salt_b64.as_bytes())
-            .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
-        let params = Argon2Params {
-            m_cost_kib: env.kdf.m_cost_kib,
-            t_cost: env.kdf.t_cost,
-            p_cost: env.kdf.p_cost,
-        };
-        let kek = derive_kek(password, &salt, &params)?;
-
-        let mk_aad = compute_wrapped_key_aad(
-            env.version,
-            params.m_cost_kib,
-            params.t_cost,
-            params.p_cost,
-            &salt,
-        );
-        let mk_nonce_bytes = BASE64
-            .decode(env.wrapped_master_key.nonce_b64.as_bytes())
-            .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
-        let mk_nonce: [u8; 24] = mk_nonce_bytes
-            .try_into()
-            .map_err(|_| AuthDeskError::Vault("Invalid wrapped MK nonce length".to_string()))?;
-        let mk_ct = BASE64
-            .decode(env.wrapped_master_key.ciphertext_b64.as_bytes())
-            .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
-        let mk = decrypt_master_key(&mk_ct, &mk_nonce, &kek, &mk_aad)?;
-
-        let payload_aad = compute_payload_aad(env.version, env.updated_at);
-        let p_nonce_bytes = BASE64
-            .decode(env.payload.nonce_b64.as_bytes())
-            .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
-        let p_nonce: [u8; 24] = p_nonce_bytes
-            .try_into()
-            .map_err(|_| AuthDeskError::Vault("Invalid payload nonce length".to_string()))?;
-        let p_ct = BASE64
-            .decode(env.payload.ciphertext_b64.as_bytes())
-            .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
-        let mut pt = decrypt_payload(&p_ct, &p_nonce, &mk, &payload_aad)?;
-
-        let payload_result: Result<VaultPayload, _> = serde_json::from_slice(&pt);
-        pt.zeroize();
-        let payload = payload_result.map_err(|e| AuthDeskError::Vault(e.to_string()))?;
+        let mk = unwrap_envelope_master_key(&env, password)?;
+        let payload = decrypt_envelope_payload(&env, &mk)?;
 
         *self.accounts.write()? = payload.accounts;
         *self.master_key.write()? = Some(mk);
         self.pin_failed_attempts.store(0, Ordering::SeqCst);
+        self.cached_passwordless.store(env.passwordless, Ordering::SeqCst);
+        let _ = self.is_pin_enabled();
         self.record_activity();
         Ok(())
+    }
+
+    fn verify_pin_blob(
+        &self,
+        pin: &str,
+        delete_on_non_pwless_lockout: bool,
+        lock_on_lockout: bool,
+    ) -> Result<MasterKey, AuthDeskError> {
+        let failed = self.pin_failed_attempts.load(Ordering::SeqCst);
+        if failed >= 5 {
+            if self.is_passwordless() {
+                if lock_on_lockout {
+                    let _ = self.lock_vault();
+                }
+                return Err(AuthDeskError::Vault(
+                    "PIN bloqueado por alcanzar 5 intentos fallidos. Reinicie la aplicación para volver a intentar.".to_string(),
+                ));
+            }
+            if delete_on_non_pwless_lockout {
+                let _ = self.keyring.delete_pin_blob();
+                self.cached_pin_enabled.store(false, Ordering::SeqCst);
+            }
+            return Err(AuthDeskError::Vault(
+                "PIN bloqueado por demasiados intentos fallidos. Debe desbloquear con contraseña maestra.".to_string(),
+            ));
+        }
+
+        if pin.len() != 6 || !pin.chars().all(|c| c.is_ascii_digit()) {
+            return Err(AuthDeskError::Vault(
+                "El PIN debe tener exactamente 6 dígitos numéricos".to_string(),
+            ));
+        }
+
+        if !self.keyring.is_available() {
+            return Err(AuthDeskError::Vault("Keyring del sistema no disponible".to_string()));
+        }
+
+        let device_key = self
+            .keyring
+            .get_device_key()?
+            .ok_or_else(|| AuthDeskError::Vault("PIN no configurado".to_string()))?;
+        let blob = self
+            .keyring
+            .get_pin_blob()?
+            .ok_or_else(|| AuthDeskError::Vault("PIN no configurado".to_string()))?;
+
+        let salt = BASE64
+            .decode(blob.salt_b64.as_bytes())
+            .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
+        let params = Argon2Params {
+            m_cost_kib: blob.m_cost_kib,
+            t_cost: blob.t_cost,
+            p_cost: blob.p_cost,
+        };
+
+        let mut pin_kek = derive_pin_kek(pin, &salt, &device_key.key, &params)?;
+        let nonce_bytes = BASE64
+            .decode(blob.nonce_b64.as_bytes())
+            .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
+        let nonce: [u8; 24] = nonce_bytes
+            .try_into()
+            .map_err(|_| AuthDeskError::Vault("Invalid PIN nonce length".to_string()))?;
+        let ct = BASE64
+            .decode(blob.ciphertext_b64.as_bytes())
+            .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
+
+        let mk_res = decrypt_master_key(&ct, &nonce, &pin_kek, PIN_AAD);
+        pin_kek.zeroize();
+
+        match mk_res {
+            Ok(mk) => {
+                self.pin_failed_attempts.store(0, Ordering::SeqCst);
+                Ok(mk)
+            }
+            Err(_) => {
+                let new_failed = self.pin_failed_attempts.fetch_add(1, Ordering::SeqCst) + 1;
+                if new_failed >= 5 {
+                    if self.is_passwordless() {
+                        if lock_on_lockout {
+                            let _ = self.lock_vault();
+                        }
+                        return Err(AuthDeskError::Vault(
+                            "PIN bloqueado por alcanzar 5 intentos fallidos. Reinicie la aplicación para volver a intentar.".to_string(),
+                        ));
+                    }
+                    if delete_on_non_pwless_lockout {
+                        let _ = self.keyring.delete_pin_blob();
+                        self.cached_pin_enabled.store(false, Ordering::SeqCst);
+                    }
+                    Err(AuthDeskError::Vault(
+                        "PIN bloqueado por alcanzar 5 intentos fallidos. PIN desactivado. Utilice la contraseña maestra.".to_string(),
+                    ))
+                } else {
+                    Err(AuthDeskError::Vault(format!(
+                        "PIN incorrecto. Intentos restantes: {}",
+                        5 - new_failed
+                    )))
+                }
+            }
+        }
     }
 
     pub fn set_pin_with_credential(
@@ -1027,21 +1197,19 @@ impl AppState {
         mut pin: String,
         mut current_credential: Option<String>,
     ) -> Result<(), AuthDeskError> {
+        let mut pin_z = Zeroizing::new(std::mem::take(&mut pin));
         let cred_z = current_credential.take().map(Zeroizing::new);
         if self.is_locked() {
-            pin.zeroize();
             return Err(AuthDeskError::Vault(
                 "Bóveda bloqueada: debe desbloquear antes de configurar el PIN".to_string(),
             ));
         }
-        if pin.len() != 6 || !pin.chars().all(|c| c.is_ascii_digit()) {
-            pin.zeroize();
+        if pin_z.len() != 6 || !pin_z.chars().all(|c| c.is_ascii_digit()) {
             return Err(AuthDeskError::Vault(
                 "El PIN debe tener exactamente 6 dígitos numéricos".to_string(),
             ));
         }
         if !self.keyring.is_available() {
-            pin.zeroize();
             return Err(AuthDeskError::Vault(
                 "Keyring del sistema no disponible".to_string(),
             ));
@@ -1053,49 +1221,41 @@ impl AppState {
                 .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
             env.validate()?;
             if !env.passwordless || self.is_pin_enabled() {
-                if let Err(err) = self.verify_export_credential(cred_z.as_ref()) {
-                    pin.zeroize();
-                    return Err(err);
-                }
+                self.verify_export_credential(cred_z.as_ref())?;
             }
         }
         drop(cred_z);
-        self.set_pin(pin)
+        self.set_pin(std::mem::take(&mut *pin_z))
     }
 
     pub fn set_pin(&self, mut pin: String) -> Result<(), AuthDeskError> {
+        let pin_z = Zeroizing::new(std::mem::take(&mut pin));
         if self.is_locked() {
-            pin.zeroize();
             return Err(AuthDeskError::Vault(
                 "Bóveda bloqueada: debe desbloquear con contraseña maestra para configurar PIN".to_string(),
             ));
         }
-        if pin.len() != 6 || !pin.chars().all(|c| c.is_ascii_digit()) {
-            pin.zeroize();
+        if pin_z.len() != 6 || !pin_z.chars().all(|c| c.is_ascii_digit()) {
             return Err(AuthDeskError::Vault(
                 "El PIN debe tener exactamente 6 dígitos numéricos".to_string(),
             ));
         }
         if !self.keyring.is_available() {
-            pin.zeroize();
             return Err(AuthDeskError::Vault("Keyring del sistema no disponible".to_string()));
         }
 
         let mk_guard = self.master_key.read()?;
         let mk = match mk_guard.as_ref() {
             Some(k) => k.clone(),
-            None => {
-                pin.zeroize();
-                return Err(AuthDeskError::Vault("Bóveda bloqueada".to_string()));
-            }
+            None => return Err(AuthDeskError::Vault("Bóveda bloqueada".to_string())),
         };
         drop(mk_guard);
 
         let device_key = self.keyring.get_or_create_device_key()?;
         let salt = generate_salt();
         let params = Argon2Params::default();
-        let mut pin_kek = derive_pin_kek(&pin, &salt, &device_key.key, &params)?;
-        pin.zeroize();
+        let mut pin_kek = derive_pin_kek(pin_z.as_str(), &salt, &device_key.key, &params)?;
+        drop(pin_z);
 
         let (ct, nonce) = encrypt_master_key(&mk, &pin_kek, PIN_AAD)?;
         pin_kek.zeroize();
@@ -1112,133 +1272,26 @@ impl AppState {
 
         self.keyring.set_pin_blob(&blob)?;
         self.pin_failed_attempts.store(0, Ordering::SeqCst);
+        self.cached_pin_enabled.store(true, Ordering::SeqCst);
         Ok(())
     }
 
     pub fn unlock_with_pin(&self, mut pin: String) -> Result<(), AuthDeskError> {
-        let failed = self.pin_failed_attempts.load(Ordering::SeqCst);
-        if failed >= 5 {
-            pin.zeroize();
-            if self.is_passwordless() {
-                return Err(AuthDeskError::Vault(
-                    "PIN bloqueado por alcanzar 5 intentos fallidos. Reinicie la aplicación para volver a intentar.".to_string(),
-                ));
-            }
-            let _ = self.keyring.delete_pin_blob();
-            return Err(AuthDeskError::Vault(
-                "PIN bloqueado por demasiados intentos fallidos. Debe desbloquear con contraseña maestra.".to_string(),
-            ));
-        }
-
-        if pin.len() != 6 || !pin.chars().all(|c| c.is_ascii_digit()) {
-            pin.zeroize();
-            return Err(AuthDeskError::Vault(
-                "El PIN debe tener exactamente 6 dígitos numéricos".to_string(),
-            ));
-        }
-
-        if !self.keyring.is_available() {
-            pin.zeroize();
-            return Err(AuthDeskError::Vault("Keyring del sistema no disponible".to_string()));
-        }
-
-        let device_key = match self.keyring.get_device_key()? {
-            Some(k) => k,
-            None => {
-                pin.zeroize();
-                return Err(AuthDeskError::Vault("PIN no configurado".to_string()));
-            }
-        };
-
-        let blob = match self.keyring.get_pin_blob()? {
-            Some(b) => b,
-            None => {
-                pin.zeroize();
-                return Err(AuthDeskError::Vault("PIN no configurado".to_string()));
-            }
-        };
-
-        let salt = BASE64
-            .decode(blob.salt_b64.as_bytes())
-            .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
-        let params = Argon2Params {
-            m_cost_kib: blob.m_cost_kib,
-            t_cost: blob.t_cost,
-            p_cost: blob.p_cost,
-        };
-
-        let mut pin_kek = match derive_pin_kek(&pin, &salt, &device_key.key, &params) {
-            Ok(k) => k,
-            Err(e) => {
-                pin.zeroize();
-                return Err(e);
-            }
-        };
-        pin.zeroize();
-
-        let nonce_bytes = BASE64
-            .decode(blob.nonce_b64.as_bytes())
-            .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
-        let nonce: [u8; 24] = nonce_bytes
-            .try_into()
-            .map_err(|_| AuthDeskError::Vault("Invalid PIN nonce length".to_string()))?;
-        let ct = BASE64
-            .decode(blob.ciphertext_b64.as_bytes())
-            .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
-
-        let mk_res = decrypt_master_key(&ct, &nonce, &pin_kek, PIN_AAD);
-        pin_kek.zeroize();
-
-        let mk = match mk_res {
-            Ok(k) => {
-                self.pin_failed_attempts.store(0, Ordering::SeqCst);
-                k
-            }
-            Err(_) => {
-                let new_failed = self.pin_failed_attempts.fetch_add(1, Ordering::SeqCst) + 1;
-                if new_failed >= 5 {
-                    if self.is_passwordless() {
-                        return Err(AuthDeskError::Vault(
-                            "PIN bloqueado por alcanzar 5 intentos fallidos. Reinicie la aplicación para volver a intentar.".to_string(),
-                        ));
-                    }
-                    let _ = self.keyring.delete_pin_blob();
-                    return Err(AuthDeskError::Vault(
-                        "PIN bloqueado por alcanzar 5 intentos fallidos. PIN desactivado. Utilice la contraseña maestra.".to_string(),
-                    ));
-                } else {
-                    let remaining = 5 - new_failed;
-                    return Err(AuthDeskError::Vault(format!(
-                        "PIN incorrecto. Intentos restantes: {}",
-                        remaining
-                    )));
-                }
-            }
-        };
+        let pin_z = Zeroizing::new(std::mem::take(&mut pin));
+        let mk = self.verify_pin_blob(pin_z.as_str(), true, false)?;
+        drop(pin_z);
 
         let bytes = safe_read_file(&self.vault_path)?;
         let env: VaultEnvelope = serde_json::from_slice(&bytes)
             .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
         env.validate()?;
 
-        let payload_aad = compute_payload_aad(env.version, env.updated_at);
-        let p_nonce_bytes = BASE64
-            .decode(env.payload.nonce_b64.as_bytes())
-            .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
-        let p_nonce: [u8; 24] = p_nonce_bytes
-            .try_into()
-            .map_err(|_| AuthDeskError::Vault("Invalid payload nonce length".to_string()))?;
-        let p_ct = BASE64
-            .decode(env.payload.ciphertext_b64.as_bytes())
-            .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
-
-        let mut pt = decrypt_payload(&p_ct, &p_nonce, &mk, &payload_aad)?;
-        let payload_result: Result<VaultPayload, _> = serde_json::from_slice(&pt);
-        pt.zeroize();
-        let payload = payload_result.map_err(|e| AuthDeskError::Vault(e.to_string()))?;
+        let payload = decrypt_envelope_payload(&env, &mk)?;
 
         *self.accounts.write()? = payload.accounts;
         *self.master_key.write()? = Some(mk);
+        self.cached_passwordless.store(env.passwordless, Ordering::SeqCst);
+        self.cached_pin_enabled.store(true, Ordering::SeqCst);
         self.record_activity();
         Ok(())
     }
@@ -1268,6 +1321,7 @@ impl AppState {
         let _ = self.keyring.delete_pin_blob();
         let _ = self.keyring.delete_device_key();
         self.pin_failed_attempts.store(0, Ordering::SeqCst);
+        self.cached_pin_enabled.store(false, Ordering::SeqCst);
         if self.is_passwordless() {
             if let Ok(guard) = self.master_key.read() {
                 if let Some(mk) = guard.as_ref() {
@@ -1337,19 +1391,36 @@ impl AppState {
     }
 
     pub fn add_account(&self, account: Account) -> Result<(), AuthDeskError> {
+        let _vault_guard = self
+            .vault_write_lock
+            .lock()
+            .map_err(|_| AuthDeskError::LockPoisoned)?;
         if self.is_locked() {
             return Err(AuthDeskError::Vault("Bóveda bloqueada".to_string()));
         }
         let norm_secret = crate::otp::base32::normalize_base32(&account.secret)?;
         let mut accounts = self.accounts.write()?;
         check_duplicate_account(&accounts, None, &account.issuer, &account.account, &norm_secret)?;
+        let prev_len = accounts.len();
         accounts.push(account);
         drop(accounts);
-        self.persist_accounts_if_vault_exists()?;
+        if let Err(err) = self.persist_accounts_if_vault_exists() {
+            if let Ok(mut guard) = self.accounts.write() {
+                for acc in guard[prev_len..].iter_mut() {
+                    acc.secret.zeroize();
+                }
+                guard.truncate(prev_len);
+            }
+            return Err(err);
+        }
         Ok(())
     }
 
     pub fn add_account_dto(&self, dto: AddAccountDto) -> Result<AccountSummaryDto, AuthDeskError> {
+        let _vault_guard = self
+            .vault_write_lock
+            .lock()
+            .map_err(|_| AuthDeskError::LockPoisoned)?;
         if self.is_locked() {
             return Err(AuthDeskError::Vault("Bóveda bloqueada".to_string()));
         }
@@ -1381,14 +1452,27 @@ impl AppState {
             dto.category.clone(),
         )?;
         let summary = acc.to_summary_dto();
+        let prev_len = accounts.len();
         accounts.push(acc);
         drop(accounts);
 
-        self.persist_accounts_if_vault_exists()?;
+        if let Err(err) = self.persist_accounts_if_vault_exists() {
+            if let Ok(mut guard) = self.accounts.write() {
+                for acc in guard[prev_len..].iter_mut() {
+                    acc.secret.zeroize();
+                }
+                guard.truncate(prev_len);
+            }
+            return Err(err);
+        }
         Ok(summary)
     }
 
     pub fn update_account_dto(&self, dto: UpdateAccountDto) -> Result<AccountSummaryDto, AuthDeskError> {
+        let _vault_guard = self
+            .vault_write_lock
+            .lock()
+            .map_err(|_| AuthDeskError::LockPoisoned)?;
         if self.is_locked() {
             return Err(AuthDeskError::Vault("Bóveda bloqueada".to_string()));
         }
@@ -1435,6 +1519,7 @@ impl AppState {
             &effective_secret,
         )?;
 
+        let mut prev_acc = accounts[idx].clone();
         let acc = &mut accounts[idx];
         acc.issuer = dto.issuer.trim().to_string();
         acc.account = dto.account.trim().to_string();
@@ -1463,11 +1548,28 @@ impl AppState {
         let summary = acc.to_summary_dto();
         drop(accounts);
 
-        self.persist_accounts_if_vault_exists()?;
+        if let Err(err) = self.persist_accounts_if_vault_exists() {
+            if let Ok(mut guard) = self.accounts.write() {
+                if let Some(pos) = guard.iter().position(|a| a.id == dto.id) {
+                    guard[pos].secret.zeroize();
+                    guard[pos] = prev_acc;
+                } else {
+                    prev_acc.secret.zeroize();
+                }
+            } else {
+                prev_acc.secret.zeroize();
+            }
+            return Err(err);
+        }
+        prev_acc.secret.zeroize();
         Ok(summary)
     }
 
     pub fn toggle_favorite(&self, account_id: &str) -> Result<AccountSummaryDto, AuthDeskError> {
+        let _vault_guard = self
+            .vault_write_lock
+            .lock()
+            .map_err(|_| AuthDeskError::LockPoisoned)?;
         if self.is_locked() {
             return Err(AuthDeskError::Vault("Bóveda bloqueada".to_string()));
         }
@@ -1479,7 +1581,14 @@ impl AppState {
         acc.favorite = !acc.favorite;
         let summary = acc.to_summary_dto();
         drop(accounts);
-        self.persist_accounts_if_vault_exists()?;
+        if let Err(err) = self.persist_accounts_if_vault_exists() {
+            if let Ok(mut guard) = self.accounts.write() {
+                if let Some(acc) = guard.iter_mut().find(|a| a.id == account_id) {
+                    acc.favorite = !acc.favorite;
+                }
+            }
+            return Err(err);
+        }
         Ok(summary)
     }
 
@@ -1488,6 +1597,10 @@ impl AppState {
         account_id: &str,
         category: Option<String>,
     ) -> Result<AccountSummaryDto, AuthDeskError> {
+        let _vault_guard = self
+            .vault_write_lock
+            .lock()
+            .map_err(|_| AuthDeskError::LockPoisoned)?;
         if self.is_locked() {
             return Err(AuthDeskError::Vault("Bóveda bloqueada".to_string()));
         }
@@ -1496,23 +1609,43 @@ impl AppState {
             .iter_mut()
             .find(|a| a.id == account_id)
             .ok_or_else(|| AuthDeskError::AccountNotFound(format!("Cuenta {} no encontrada", account_id)))?;
+        let prev_cat = acc.category.clone();
         acc.category = normalize_category(category.as_deref());
         let summary = acc.to_summary_dto();
         drop(accounts);
-        self.persist_accounts_if_vault_exists()?;
+        if let Err(err) = self.persist_accounts_if_vault_exists() {
+            if let Ok(mut guard) = self.accounts.write() {
+                if let Some(acc) = guard.iter_mut().find(|a| a.id == account_id) {
+                    acc.category = prev_cat;
+                }
+            }
+            return Err(err);
+        }
         Ok(summary)
     }
 
     pub fn delete_account(&self, id: &str) -> Result<bool, AuthDeskError> {
+        let _vault_guard = self
+            .vault_write_lock
+            .lock()
+            .map_err(|_| AuthDeskError::LockPoisoned)?;
         if self.is_locked() {
             return Err(AuthDeskError::Vault("Bóveda bloqueada".to_string()));
         }
         let mut accounts = self.accounts.write()?;
         if let Some(idx) = accounts.iter().position(|a| a.id == id) {
-            accounts[idx].secret.zeroize();
-            accounts.remove(idx);
+            let mut removed = accounts.remove(idx);
             drop(accounts);
-            self.persist_accounts_if_vault_exists()?;
+            if let Err(err) = self.persist_accounts_if_vault_exists() {
+                if let Ok(mut guard) = self.accounts.write() {
+                    let pos = idx.min(guard.len());
+                    guard.insert(pos, removed);
+                } else {
+                    removed.secret.zeroize();
+                }
+                return Err(err);
+            }
+            removed.secret.zeroize();
             Ok(true)
         } else {
             Ok(false)
@@ -1520,6 +1653,10 @@ impl AppState {
     }
 
     pub fn reorder_accounts(&self, account_ids: Vec<String>) -> Result<(), AuthDeskError> {
+        let _vault_guard = self
+            .vault_write_lock
+            .lock()
+            .map_err(|_| AuthDeskError::LockPoisoned)?;
         if self.is_locked() {
             return Err(AuthDeskError::Vault("Bóveda bloqueada".to_string()));
         }
@@ -1546,6 +1683,7 @@ impl AppState {
             }
         }
 
+        let prev_ids: Vec<String> = accounts.iter().map(|a| a.id.clone()).collect();
         let mut current = std::mem::take(&mut *accounts);
         let mut reordered = Vec::with_capacity(current.len());
 
@@ -1558,7 +1696,20 @@ impl AppState {
         *accounts = reordered;
         drop(accounts);
 
-        self.persist_accounts_if_vault_exists()?;
+        if let Err(err) = self.persist_accounts_if_vault_exists() {
+            if let Ok(mut guard) = self.accounts.write() {
+                let mut cur = std::mem::take(&mut *guard);
+                let mut restored = Vec::with_capacity(cur.len());
+                for id in &prev_ids {
+                    if let Some(pos) = cur.iter().position(|a| &a.id == id) {
+                        restored.push(cur.remove(pos));
+                    }
+                }
+                restored.extend(cur);
+                *guard = restored;
+            }
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -1679,6 +1830,10 @@ impl AppState {
         &self,
         selected_indices: Vec<usize>,
     ) -> Result<ImportConfirmResultDto, AuthDeskError> {
+        let _vault_guard = self
+            .vault_write_lock
+            .lock()
+            .map_err(|_| AuthDeskError::LockPoisoned)?;
         if self.is_locked() {
             return Err(AuthDeskError::Vault("Bóveda bloqueada".to_string()));
         }
@@ -1798,78 +1953,11 @@ impl AppState {
         }
 
         if self.is_pin_enabled() {
-            let failed = self.pin_failed_attempts.load(Ordering::SeqCst);
-            if failed >= 5 {
-                let _ = self.lock_vault();
-                return Err(AuthDeskError::Vault(
-                    "PIN bloqueado por alcanzar 5 intentos fallidos. Reinicie la aplicación para volver a intentar.".to_string(),
-                ));
-            }
-
             let pin = credential.ok_or_else(|| {
                 AuthDeskError::Vault("Credenciales inválidas: se requiere el PIN".to_string())
             })?;
-            if pin.len() != 6 || !pin.chars().all(|c| c.is_ascii_digit()) {
-                return Err(AuthDeskError::Vault(
-                    "El PIN debe tener exactamente 6 dígitos numéricos".to_string(),
-                ));
-            }
-            if !self.keyring.is_available() {
-                return Err(AuthDeskError::Vault(
-                    "Keyring del sistema no disponible".to_string(),
-                ));
-            }
-            let device_key = self
-                .keyring
-                .get_device_key()?
-                .ok_or_else(|| AuthDeskError::Vault("PIN no configurado".to_string()))?;
-            let blob = self
-                .keyring
-                .get_pin_blob()?
-                .ok_or_else(|| AuthDeskError::Vault("PIN no configurado".to_string()))?;
-
-            let salt = BASE64
-                .decode(blob.salt_b64.as_bytes())
-                .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
-            let params = Argon2Params {
-                m_cost_kib: blob.m_cost_kib,
-                t_cost: blob.t_cost,
-                p_cost: blob.p_cost,
-            };
-            let mut pin_kek = derive_pin_kek(pin.as_str(), &salt, &device_key.key, &params)?;
-
-            let nonce_bytes = BASE64
-                .decode(blob.nonce_b64.as_bytes())
-                .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
-            let nonce: [u8; 24] = nonce_bytes
-                .try_into()
-                .map_err(|_| AuthDeskError::Vault("Invalid PIN nonce length".to_string()))?;
-            let ct = BASE64
-                .decode(blob.ciphertext_b64.as_bytes())
-                .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
-
-            let mk_res = decrypt_master_key(&ct, &nonce, &pin_kek, PIN_AAD);
-            pin_kek.zeroize();
-
-            match mk_res {
-                Ok(_mk) => {
-                    self.pin_failed_attempts.store(0, Ordering::SeqCst);
-                    return Ok(());
-                }
-                Err(_) => {
-                    let new_failed = self.pin_failed_attempts.fetch_add(1, Ordering::SeqCst) + 1;
-                    if new_failed >= 5 {
-                        let _ = self.lock_vault();
-                        return Err(AuthDeskError::Vault(
-                            "PIN bloqueado por alcanzar 5 intentos fallidos. Reinicie la aplicación para volver a intentar.".to_string(),
-                        ));
-                    }
-                    return Err(AuthDeskError::Vault(format!(
-                        "PIN incorrecto. Intentos restantes: {}",
-                        5 - new_failed
-                    )));
-                }
-            }
+            let _mk = self.verify_pin_blob(pin.as_str(), false, true)?;
+            return Ok(());
         }
 
         Ok(())
@@ -1964,6 +2052,10 @@ impl AppState {
         mut backup_password: String,
         replace_existing: bool,
     ) -> Result<ImportConfirmResultDto, AuthDeskError> {
+        let _vault_guard = self
+            .vault_write_lock
+            .lock()
+            .map_err(|_| AuthDeskError::LockPoisoned)?;
         let pwd_z = Zeroizing::new(std::mem::take(&mut backup_password));
 
         if self.is_locked() {
@@ -2051,6 +2143,10 @@ impl AppState {
             return Err(err);
         }
 
+        for mut acc in prev_accounts {
+            acc.secret.zeroize();
+        }
+
         Ok(ImportConfirmResultDto {
             imported_count,
             skipped_duplicates,
@@ -2068,12 +2164,26 @@ impl AppState {
             ));
         }
 
+        let _vault_guard = self
+            .vault_write_lock
+            .lock()
+            .map_err(|_| AuthDeskError::LockPoisoned)?;
+
         let parent = self
             .vault_path
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf();
-        let bak_path = parent.join("vault.enc.bak");
+        let bak_path = backup_path_for(&self.vault_path);
+        let vault_filename = self
+            .vault_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("vault.enc");
+        let bak_filename = bak_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("vault.enc.bak");
         let mut backup_path_out = None;
 
         if keep_backup && (self.vault_path.exists() || bak_path.exists()) {
@@ -2089,7 +2199,7 @@ impl AppState {
             ensure_vault_dir(&backup_dir)?;
 
             if self.vault_path.exists() {
-                let target = backup_dir.join("vault.enc");
+                let target = backup_dir.join(vault_filename);
                 if std::fs::rename(&self.vault_path, &target).is_err() {
                     std::fs::copy(&self.vault_path, &target)
                         .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
@@ -2098,7 +2208,7 @@ impl AppState {
                 let _ = harden_file_permissions(&target);
             }
             if bak_path.exists() {
-                let target_bak = backup_dir.join("vault.enc.bak");
+                let target_bak = backup_dir.join(bak_filename);
                 if std::fs::rename(&bak_path, &target_bak).is_err() {
                     std::fs::copy(&bak_path, &target_bak)
                         .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
@@ -2120,6 +2230,8 @@ impl AppState {
 
         let _ = self.keyring.clear();
         self.pin_failed_attempts.store(0, Ordering::SeqCst);
+        self.cached_passwordless.store(false, Ordering::SeqCst);
+        self.cached_pin_enabled.store(false, Ordering::SeqCst);
         self.lock_vault()?;
 
         Ok(ResetVaultResultDto {
@@ -2150,16 +2262,7 @@ impl AppState {
             version: env.version,
             accounts: self.accounts.read()?.clone(),
         };
-        let mut payload_bytes = serde_json::to_vec(&payload_obj)
-            .map_err(|e| AuthDeskError::Vault(e.to_string()))?;
-        let payload_aad = compute_payload_aad(env.version, now);
-        let (payload_ct, payload_nonce) = encrypt_payload(&payload_bytes, mk, &payload_aad)?;
-        payload_bytes.zeroize();
-
-        env.payload = EncryptedBlob {
-            nonce_b64: BASE64.encode(&payload_nonce),
-            ciphertext_b64: BASE64.encode(&payload_ct),
-        };
+        env.payload = encrypt_envelope_payload(env.version, now, &payload_obj, mk)?;
         env.validate()?;
 
         let json = serde_json::to_vec_pretty(&env)
@@ -3257,6 +3360,171 @@ mod tests {
             state.export_vault_qr_batches(Some("654321".to_string()), true),
             Err(AuthDeskError::Vault(_))
         ));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_init_vault_rejects_short_password_and_existing_vault() {
+        crate::crypto::keyring::enable_test_keyring();
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "authdesk_init_guards_{}",
+            rand::random::<u64>()
+        ));
+        let vault_path = tmp_dir.join("vault.enc");
+        let state = AppState::with_path(vault_path.clone());
+
+        assert!(state.init_vault("short").is_err());
+        assert!(!vault_path.exists());
+
+        state.init_vault("ValidMaster123!").unwrap();
+        assert!(state.init_vault("AnotherMaster123!").is_err());
+        assert!(state.init_vault_passwordless().is_err());
+
+        state.lock_vault().unwrap();
+        assert!(state.unlock_vault("ValidMaster123!").is_ok());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_set_master_password_requires_pin_when_passwordless_pin_enabled() {
+        crate::crypto::keyring::enable_test_keyring();
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "authdesk_pwless_pin_set_pwd_{}",
+            rand::random::<u64>()
+        ));
+        let vault_path = tmp_dir.join("vault.enc");
+        let state = AppState::with_path(vault_path.clone());
+
+        state.init_vault_passwordless().unwrap();
+        state.set_pin("123456".to_string()).unwrap();
+        assert!(state.set_master_password(None, "NewMaster123!").is_err());
+        assert!(state
+            .set_master_password(Some("000000"), "NewMaster123!")
+            .is_err());
+        state
+            .set_master_password(Some("123456"), "NewMaster123!")
+            .unwrap();
+
+        assert!(!state.is_passwordless());
+        state.lock_vault().unwrap();
+        assert!(state.unlock_vault("NewMaster123!").is_ok());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_can_lock_vault_cached_in_passwordless_pin_mode() {
+        crate::crypto::keyring::enable_test_keyring();
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "authdesk_cached_can_lock_{}",
+            rand::random::<u64>()
+        ));
+        let vault_path = tmp_dir.join("vault.enc");
+        let state = AppState::with_path(vault_path);
+
+        state.init_vault_passwordless().unwrap();
+        assert!(!state.can_lock_vault());
+        state.set_pin("123456".to_string()).unwrap();
+        assert!(state.can_lock_vault());
+
+        state.keyring.force_unavailable(true);
+        assert!(state.can_lock_vault());
+        state.keyring.force_unavailable(false);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_concurrent_settings_updates_and_crud_rollback_on_persist_failure() {
+        use std::sync::Arc;
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "authdesk_conc_rollback_{}",
+            rand::random::<u64>()
+        ));
+        let vault_path = tmp_dir.join("vault.enc");
+        let state = Arc::new(AppState::with_path(vault_path.clone()));
+        state.init_vault("MasterSecret123!").unwrap();
+
+        let t1 = {
+            let st = Arc::clone(&state);
+            std::thread::spawn(move || st.set_always_on_top(false).unwrap())
+        };
+        let t2 = {
+            let st = Arc::clone(&state);
+            std::thread::spawn(move || st.set_popup_position("center").unwrap())
+        };
+        let t3 = {
+            let st = Arc::clone(&state);
+            std::thread::spawn(move || st.set_normal_window_size(700, 620).unwrap())
+        };
+        t1.join().unwrap();
+        t2.join().unwrap();
+        t3.join().unwrap();
+
+        let reloaded_cfg = AppState::with_path(vault_path.clone()).get_window_settings();
+        assert!(!reloaded_cfg.always_on_top);
+        assert_eq!(reloaded_cfg.popup_position, "center");
+        assert_eq!(reloaded_cfg.normal_width, 700);
+        assert_eq!(reloaded_cfg.normal_height, 620);
+
+        let mut add_threads = Vec::new();
+        for i in 0..4 {
+            let st = Arc::clone(&state);
+            add_threads.push(std::thread::spawn(move || {
+                st.add_account_dto(AddAccountDto {
+                    issuer: format!("ConcIssuer{}", i),
+                    account: format!("user{}@example.com", i),
+                    secret: "JBSWY3DPEHPK3PXP".to_string(),
+                    algorithm: Some(Algorithm::Sha1),
+                    digits: Some(6),
+                    period: Some(30),
+                    favorite: None,
+                    category: None,
+                })
+                .unwrap()
+            }));
+        }
+        let mut added_ids = Vec::new();
+        for th in add_threads {
+            added_ids.push(th.join().unwrap().id);
+        }
+        assert_eq!(state.list_account_summaries().unwrap().len(), 4);
+
+        let reloaded = AppState::with_path(vault_path.clone());
+        reloaded.unlock_vault("MasterSecret123!").unwrap();
+        assert_eq!(reloaded.list_account_summaries().unwrap().len(), 4);
+
+        std::fs::remove_file(&vault_path).unwrap();
+        std::fs::create_dir_all(vault_path.join("blocker")).unwrap();
+
+        assert!(state
+            .add_account_dto(AddAccountDto {
+                issuer: "RollbackFail".to_string(),
+                account: "fail@example.com".to_string(),
+                secret: "JBSWY3DPEHPK3PXP".to_string(),
+                algorithm: Some(Algorithm::Sha1),
+                digits: Some(6),
+                period: Some(30),
+                favorite: None,
+                category: None,
+            })
+            .is_err());
+        assert_eq!(state.list_account_summaries().unwrap().len(), 4);
+
+        let first_id = added_ids[0].clone();
+        assert!(state.toggle_favorite(&first_id).is_err());
+        assert!(!state
+            .list_account_summaries()
+            .unwrap()
+            .iter()
+            .find(|a| a.id == first_id)
+            .unwrap()
+            .favorite);
+        assert!(state.delete_account(&first_id).is_err());
+        assert_eq!(state.list_account_summaries().unwrap().len(), 4);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

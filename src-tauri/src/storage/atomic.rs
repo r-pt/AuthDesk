@@ -61,19 +61,18 @@ pub fn ensure_vault_dir(dir: &Path) -> Result<(), AuthDeskError> {
     Ok(())
 }
 
-pub fn atomic_write_file_no_backup(path: &Path, content: &[u8]) -> Result<(), AuthDeskError> {
-    let parent = path.parent().ok_or_else(|| {
-        AuthDeskError::Vault("Target path has no parent directory".to_string())
-    })?;
-    ensure_vault_dir(parent)?;
-
+pub fn backup_path_for(path: &Path) -> PathBuf {
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
-        .unwrap_or("file");
+        .unwrap_or("vault.enc");
+    path.with_file_name(format!("{}.bak", file_name))
+}
+
+fn write_temp_file_0600(parent: &Path, prefix: &str, content: &[u8]) -> Result<PathBuf, AuthDeskError> {
     let tmp_file_name = format!(
         "{}.tmp.{}_{}",
-        file_name,
+        prefix,
         std::process::id(),
         rand::random::<u64>()
     );
@@ -99,6 +98,39 @@ pub fn atomic_write_file_no_backup(path: &Path, content: &[u8]) -> Result<(), Au
         )));
     }
 
+    Ok(tmp_path)
+}
+
+fn atomic_write_file_inner(
+    path: &Path,
+    content: &[u8],
+    keep_backup: bool,
+) -> Result<(), AuthDeskError> {
+    let parent = path.parent().ok_or_else(|| {
+        AuthDeskError::Vault("Target path has no parent directory".to_string())
+    })?;
+    ensure_vault_dir(parent)?;
+
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp_path = write_temp_file_0600(parent, file_name, content)?;
+
+    if keep_backup && path.exists() {
+        let backup_path = backup_path_for(path);
+        if let Ok(existing_bytes) = std::fs::read(path) {
+            let bak_prefix = format!("{}.bak", file_name);
+            if let Ok(bak_tmp_path) = write_temp_file_0600(parent, &bak_prefix, &existing_bytes) {
+                if std::fs::rename(&bak_tmp_path, &backup_path).is_err() {
+                    let _ = std::fs::remove_file(&bak_tmp_path);
+                } else {
+                    let _ = harden_file_permissions(&backup_path);
+                }
+            }
+        }
+    }
+
     if let Err(e) = std::fs::rename(&tmp_path, path) {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(AuthDeskError::Vault(format!(
@@ -115,68 +147,16 @@ pub fn atomic_write_file_no_backup(path: &Path, content: &[u8]) -> Result<(), Au
     Ok(())
 }
 
+pub fn atomic_write_file_no_backup(path: &Path, content: &[u8]) -> Result<(), AuthDeskError> {
+    atomic_write_file_inner(path, content, false)
+}
+
 pub fn atomic_write_file(path: &Path, content: &[u8]) -> Result<(), AuthDeskError> {
-    let parent = path.parent().ok_or_else(|| {
-        AuthDeskError::Vault("Vault path has no parent directory".to_string())
-    })?;
-    ensure_vault_dir(parent)?;
-
-    let tmp_file_name = format!(
-        "vault.enc.tmp.{}_{}",
-        std::process::id(),
-        rand::random::<u64>()
-    );
-    let tmp_path = parent.join(tmp_file_name);
-
-    let write_res = (|| -> Result<(), std::io::Error> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp_path)?;
-        file.write_all(content)?;
-        file.flush()?;
-        file.sync_all()?;
-        Ok(())
-    })();
-
-    if let Err(e) = write_res {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(AuthDeskError::Vault(format!(
-            "Failed writing temporary vault file: {}",
-            e
-        )));
-    }
-
-    if path.exists() {
-        let backup_path = parent.join("vault.enc.bak");
-        if let Ok(_) = std::fs::copy(path, &backup_path) {
-            let _ = std::fs::set_permissions(&backup_path, std::fs::Permissions::from_mode(0o600));
-            if let Ok(bak_file) = File::open(&backup_path) {
-                let _ = bak_file.sync_all();
-            }
-        }
-    }
-
-    if let Err(e) = std::fs::rename(&tmp_path, path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(AuthDeskError::Vault(format!(
-            "Failed atomic rename to vault file: {}",
-            e
-        )));
-    }
-
-    if let Ok(dir_file) = File::open(parent) {
-        let _ = dir_file.sync_all();
-    }
-
-    harden_file_permissions(path)?;
-    Ok(())
+    atomic_write_file_inner(path, content, true)
 }
 
 pub fn safe_read_file(path: &Path) -> Result<Vec<u8>, AuthDeskError> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let backup_path = parent.join("vault.enc.bak");
+    let backup_path = backup_path_for(path);
 
     if path.exists() {
         let _ = harden_file_permissions(path);
@@ -273,6 +253,29 @@ mod tests {
 
         harden_file_permissions(&vault_file).unwrap();
         assert_eq!(std::fs::metadata(&vault_file).unwrap().permissions().mode() & 0o777, 0o600);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_atomic_write_custom_filename_backup_uses_0600_atomically() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "authdesk_test_custom_bak_{}",
+            rand::random::<u64>()
+        ));
+        let custom_file = tmp_dir.join("custom_vault.dat");
+        let expected_bak = tmp_dir.join("custom_vault.dat.bak");
+
+        atomic_write_file(&custom_file, b"V1").unwrap();
+        atomic_write_file(&custom_file, b"V2").unwrap();
+
+        assert!(expected_bak.exists());
+        assert!(!tmp_dir.join("vault.enc.bak").exists());
+        assert_eq!(std::fs::read_to_string(&expected_bak).unwrap(), "V1");
+        assert_eq!(
+            std::fs::metadata(&expected_bak).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

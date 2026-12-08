@@ -24,10 +24,10 @@ extern crate zeroize;
 pub use error::AuthDeskError;
 pub use models::{
     Account, AccountCodeDto, AccountSummaryDto, AccountType, AddAccountDto, Algorithm,
-    AppSettingsDto, AutostartStatusDto, EncryptedBackupExportDto, ExportQrBatchDto,
-    ExportQrResultDto, ImportConfirmResultDto, ImportFileInputDto, ImportPreviewItemDto,
-    ImportPreviewResultDto, ImportSkippedItemDto, QrImageInputDto, ResetVaultResultDto,
-    ShortcutStatusDto, UpdateAccountDto, VaultStatusDto, WindowSettingsDto,
+    AppSettingsDto, AutostartStatusDto, EncryptedBackupExportDto, EncryptedBackupSaveResultDto,
+    ExportQrBatchDto, ExportQrResultDto, ImportConfirmResultDto, ImportFileInputDto,
+    ImportPreviewItemDto, ImportPreviewResultDto, ImportSkippedItemDto, QrImageInputDto,
+    ResetVaultResultDto, ShortcutStatusDto, UpdateAccountDto, VaultStatusDto, WindowSettingsDto,
 };
 pub use state::AppState;
 
@@ -36,16 +36,19 @@ use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::Ordering;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use storage::ensure_vault_dir;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
 use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_dialog::DialogExt;
 use zeroize::{Zeroize, Zeroizing};
 
 pub const APP_IDENTIFIER: &str = "com.rod.authdesk";
+#[cfg(test)]
 const POPUP_WIDTH: f64 = 440.0;
+#[cfg(test)]
 const POPUP_HEIGHT: f64 = 580.0;
 
 pub fn resolve_tray_temp_dir_from(
@@ -89,14 +92,18 @@ pub fn resolve_tray_temp_dir() -> Option<PathBuf> {
 }
 
 struct TrayLockMenuItem(MenuItem<tauri::Wry>);
-struct MonitorChildren(Mutex<Vec<Child>>);
+struct MonitorChildren(Mutex<Vec<Arc<Mutex<Option<Child>>>>>);
 
 fn kill_monitor_children(app: &tauri::AppHandle) {
     if let Some(children) = app.try_state::<MonitorChildren>() {
         if let Ok(mut guard) = children.0.lock() {
-            for child in guard.iter_mut() {
-                let _ = child.kill();
-                let _ = child.wait();
+            for slot in guard.iter() {
+                if let Ok(mut child_opt) = slot.lock() {
+                    if let Some(mut child) = child_opt.take() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                }
             }
             guard.clear();
         }
@@ -104,12 +111,14 @@ fn kill_monitor_children(app: &tauri::AppHandle) {
 }
 
 pub fn should_lock_on_dbus_line(line: &str) -> bool {
-    (line.contains("PrepareForSleep") || line.contains("ActiveChanged"))
-        && line.contains("(true")
+    let is_lock_signal = line.contains("org.freedesktop.login1.Manager.PrepareForSleep")
+        || line.contains("org.freedesktop.ScreenSaver.ActiveChanged")
+        || line.contains("org.kde.screensaver.ActiveChanged");
+    is_lock_signal && line.contains("(true")
 }
 
 fn spawn_dbus_lock_monitor(app: &tauri::AppHandle, args: &'static [&'static str]) {
-    let child = match Command::new("gdbus")
+    let mut child = match Command::new("gdbus")
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -122,18 +131,19 @@ fn spawn_dbus_lock_monitor(app: &tauri::AppHandle, args: &'static [&'static str]
         }
     };
 
-    let mut child = child;
     let stdout = match child.stdout.take() {
         Some(s) => s,
         None => {
             let _ = child.kill();
+            let _ = child.wait();
             return;
         }
     };
 
+    let child_slot = Arc::new(Mutex::new(Some(child)));
     if let Some(children) = app.try_state::<MonitorChildren>() {
         if let Ok(mut guard) = children.0.lock() {
-            guard.push(child);
+            guard.push(Arc::clone(&child_slot));
         }
     }
 
@@ -156,6 +166,11 @@ fn spawn_dbus_lock_monitor(app: &tauri::AppHandle, args: &'static [&'static str]
                         let _ = app_handle.emit("vault-status-changed", ());
                     }
                 }
+            }
+        }
+        if let Ok(mut slot) = child_slot.lock() {
+            if let Some(mut c) = slot.take() {
+                let _ = c.wait();
             }
         }
     });
@@ -341,6 +356,13 @@ fn update_app_settings(
         .update_app_settings(settings)
         .map_err(|e| e.to_string())?;
 
+    if prev.shortcut.enabled != saved.shortcut.enabled {
+        if let Err(err) = shortcut::set_global_shortcut_enabled(&app, saved.shortcut.enabled) {
+            let _ = state.update_shortcut_enabled(prev.shortcut.enabled);
+            return Err(err);
+        }
+    }
+
     if prev.window != saved.window {
         if let Some(win) = app.get_webview_window("palette") {
             state.mark_window_op();
@@ -356,13 +378,14 @@ fn update_app_settings(
                     || prev.window.popup_position != saved.window.popup_position
                     || prev.window.popup_size != saved.window.popup_size)
             {
-                let _ = position_popup_window(&win, None, &saved.window.popup_position);
+                let _ = position_popup_window(
+                    &win,
+                    None,
+                    &saved.window.popup_position,
+                    &saved.window.popup_size,
+                );
             }
         }
-    }
-
-    if prev.shortcut.enabled != saved.shortcut.enabled {
-        let _ = shortcut::set_global_shortcut_enabled(&app, saved.shortcut.enabled);
     }
 
     Ok(saved)
@@ -409,15 +432,21 @@ fn copy_code_secure(
             std::thread::sleep(std::time::Duration::from_millis(clear_ms));
             let st = app_handle.state::<AppState>();
             if st.clipboard_gen.load(Ordering::SeqCst) == gen {
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let should_clear = match app_handle.clipboard().read_text() {
-                        Ok(current) => current.trim() == sanitized.as_str(),
-                        Err(_) => true,
-                    };
-                    if should_clear && app_handle.clipboard().clear().is_err() {
-                        let _ = app_handle.clipboard().write_text("");
+                let main_handle = app_handle.clone();
+                let _ = app_handle.run_on_main_thread(move || {
+                    let st = main_handle.state::<AppState>();
+                    if st.clipboard_gen.load(Ordering::SeqCst) == gen {
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            let should_clear = match main_handle.clipboard().read_text() {
+                                Ok(current) => current.trim() == sanitized.as_str(),
+                                Err(_) => false,
+                            };
+                            if should_clear && main_handle.clipboard().clear().is_err() {
+                                let _ = main_handle.clipboard().write_text("");
+                            }
+                        }));
                     }
-                }));
+                });
             }
         });
     }
@@ -548,7 +577,7 @@ fn set_window_mode(
         let is_vis = win.is_visible().unwrap_or(false);
         apply_window_mode_flags(&win, &cfg, prev.mode != cfg.mode && cfg.mode == "normal");
         if cfg.mode == "popup" {
-            let _ = position_popup_window(&win, None, &cfg.popup_position);
+            let _ = position_popup_window(&win, None, &cfg.popup_position, &cfg.popup_size);
         }
         if is_vis {
             let _ = win.show();
@@ -576,7 +605,12 @@ fn toggle_window_mode(
     if let Some(win) = app.get_webview_window("palette") {
         apply_window_mode_flags(&win, &saved.window, saved.window.mode == "normal");
         if saved.window.mode == "popup" {
-            let _ = position_popup_window(&win, None, &saved.window.popup_position);
+            let _ = position_popup_window(
+                &win,
+                None,
+                &saved.window.popup_position,
+                &saved.window.popup_size,
+            );
         } else {
             let _ = win.center();
         }
@@ -828,6 +862,74 @@ fn export_encrypted_backup(
 }
 
 #[tauri::command]
+async fn export_encrypted_backup_to_file(
+    mut current_credential: Option<String>,
+    mut backup_password: String,
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<EncryptedBackupSaveResultDto, String> {
+    let cred = current_credential.take();
+    let export_res = state
+        .export_encrypted_backup(cred, std::mem::take(&mut backup_password))
+        .map_err(|e| e.to_string());
+    if let Some(ref mut c) = current_credential {
+        c.zeroize();
+    }
+    backup_password.zeroize();
+
+    let mut export = export_res?;
+    let suggested_name = export.filename.clone();
+    let account_count = export.account_count;
+
+    let prev_suppress = state.is_auto_hide_suppressed();
+    state.set_suppress_auto_hide(true);
+    let dialog_app = app.clone();
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        dialog_app
+            .dialog()
+            .file()
+            .set_file_name(&suggested_name)
+            .add_filter("AuthDesk Backup", &["enc"])
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| e.to_string());
+    state.set_suppress_auto_hide(prev_suppress);
+
+    let file_path = match selected? {
+        Some(fp) => fp,
+        None => {
+            export.bytes.zeroize();
+            return Ok(EncryptedBackupSaveResultDto {
+                saved: false,
+                path: None,
+                filename: export.filename,
+                account_count,
+            });
+        }
+    };
+
+    let target_path = file_path.into_path().map_err(|e| e.to_string())?;
+    let write_res = storage::atomic_write_file_no_backup(&target_path, &export.bytes)
+        .map_err(|e| e.to_string());
+    export.bytes.zeroize();
+    write_res?;
+
+    let saved_filename = target_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_string)
+        .unwrap_or(export.filename);
+
+    Ok(EncryptedBackupSaveResultDto {
+        saved: true,
+        path: Some(target_path.to_string_lossy().to_string()),
+        filename: saved_filename,
+        account_count,
+    })
+}
+
+#[tauri::command]
 fn import_encrypted_backup(
     backup_bytes: Vec<u8>,
     mut backup_password: String,
@@ -952,6 +1054,7 @@ pub fn position_popup_window(
     win: &tauri::WebviewWindow,
     click_pos: Option<tauri::PhysicalPosition<f64>>,
     preferred_corner: &str,
+    popup_size: &str,
 ) -> Result<(), String> {
     if detect_wayland() {
         return win.center().map_err(|e| e.to_string());
@@ -977,12 +1080,13 @@ pub fn position_popup_window(
         work_area.position,
         work_area.size,
     );
+    let (pw, ph) = popup_dimensions(popup_size);
     let win_size = win
         .outer_size()
         .ok()
         .filter(|s| s.width > 0 && s.height > 0)
         .unwrap_or_else(|| {
-            tauri::LogicalSize::new(POPUP_WIDTH, POPUP_HEIGHT).to_physical(monitor.scale_factor())
+            tauri::LogicalSize::new(pw, ph).to_physical(monitor.scale_factor())
         });
 
     let (x, y) = calculate_popup_coordinates(
@@ -1008,7 +1112,7 @@ pub fn show_palette_window(
         let cfg = state.get_window_settings();
         if cfg.mode == "popup" {
             apply_window_mode_flags(&win, &cfg, false);
-            let _ = position_popup_window(&win, click_pos, &cfg.popup_position);
+            let _ = position_popup_window(&win, click_pos, &cfg.popup_position, &cfg.popup_size);
         } else {
             apply_window_mode_flags(&win, &cfg, false);
         }
@@ -1043,6 +1147,27 @@ pub fn should_use_opaque_window(
         return false;
     }
     in_flatpak
+}
+
+pub fn compute_resized_normal_dimensions(
+    phys_width: u32,
+    phys_height: u32,
+    is_visible: bool,
+    scale_factor: f64,
+) -> Option<(u32, u32)> {
+    if phys_width == 0 || phys_height == 0 || !is_visible {
+        return None;
+    }
+    let sf = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let logical = tauri::PhysicalSize::new(phys_width, phys_height).to_logical::<f64>(sf);
+    Some(clamp_normal_size(
+        logical.width.round().max(0.0) as u32,
+        logical.height.round().max(0.0) as u32,
+    ))
 }
 
 fn create_palette_window(app: &tauri::AppHandle) -> tauri::Result<()> {
@@ -1101,17 +1226,21 @@ pub fn run() {
                 }
                 let cfg = state.get_window_settings();
                 if cfg.mode == "normal" && cfg.resizable {
+                    let is_visible = window.is_visible().unwrap_or(false);
                     let sf = window.scale_factor().unwrap_or(1.0);
-                    let sf = if sf.is_finite() && sf > 0.0 { sf } else { 1.0 };
-                    let logical = phys_size.to_logical::<f64>(sf);
-                    let (nw, nh) = clamp_normal_size(
-                        logical.width.round().max(0.0) as u32,
-                        logical.height.round().max(0.0) as u32,
-                    );
-                    if (nw as i32 - cfg.normal_width as i32).abs() >= 4
-                        || (nh as i32 - cfg.normal_height as i32).abs() >= 4
-                    {
-                        let _ = state.set_normal_window_size(nw, nh);
+                    if let Some((nw, nh)) = compute_resized_normal_dimensions(
+                        phys_size.width,
+                        phys_size.height,
+                        is_visible,
+                        sf,
+                    ) {
+                        if (nw as i32 - cfg.normal_width as i32).abs() >= 4
+                            || (nh as i32 - cfg.normal_height as i32).abs() >= 4
+                        {
+                            if state.set_normal_window_size(nw, nh).is_ok() {
+                                let _ = app.emit("app-settings-changed", ());
+                            }
+                        }
                     }
                 }
             }
@@ -1302,6 +1431,7 @@ pub fn run() {
             cancel_staged_import,
             export_vault_qr_batches,
             export_encrypted_backup,
+            export_encrypted_backup_to_file,
             import_encrypted_backup,
             reset_vault
         ])
@@ -1503,10 +1633,27 @@ mod tests {
         assert!(should_lock_on_dbus_line(
             "/ScreenSaver: org.freedesktop.ScreenSaver.ActiveChanged (true,)"
         ));
+        assert!(should_lock_on_dbus_line(
+            "/ScreenSaver: org.kde.screensaver.ActiveChanged (true,)"
+        ));
         assert!(!should_lock_on_dbus_line(
             "/ScreenSaver: org.freedesktop.ScreenSaver.ActiveChanged (false,)"
         ));
+        assert!(!should_lock_on_dbus_line("fake.OtherInterface.ActiveChanged (true,)"));
+        assert!(!should_lock_on_dbus_line("unrelated.PrepareForSleep (true,)"));
         assert!(!should_lock_on_dbus_line("unrelated signal (true,)"));
+    }
+
+    #[test]
+    fn test_compute_resized_normal_dimensions_guards_zero_and_hidden() {
+        assert_eq!(compute_resized_normal_dimensions(0, 0, true, 1.0), None);
+        assert_eq!(compute_resized_normal_dimensions(640, 0, true, 1.0), None);
+        assert_eq!(compute_resized_normal_dimensions(0, 680, true, 1.0), None);
+        assert_eq!(compute_resized_normal_dimensions(800, 700, false, 1.0), None);
+        assert_eq!(
+            compute_resized_normal_dimensions(1280, 1440, true, 2.0),
+            Some((640, 720))
+        );
     }
 
     #[test]
