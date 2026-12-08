@@ -2,13 +2,25 @@
 set -euo pipefail
 
 APP_ID="com.rod.authdesk"
-APP_VERSION="0.3.0"
 RUNTIME_ID="org.gnome.Platform"
 RUNTIME_BRANCH="51"
 ARCH="$(uname -m)"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+
+TAURI_CONF="${REPO_ROOT}/src-tauri/tauri.conf.json"
+APP_VERSION="0.3.0"
+if [[ -f "${TAURI_CONF}" ]]; then
+  if command -v python3 >/dev/null 2>&1; then
+    PARSED_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version",""))' "${TAURI_CONF}" 2>/dev/null || true)"
+  else
+    PARSED_VERSION="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${TAURI_CONF}" | head -n1)"
+  fi
+  if [[ -n "${PARSED_VERSION}" ]]; then
+    APP_VERSION="${PARSED_VERSION}"
+  fi
+fi
 
 BINARY_PATH="${REPO_ROOT}/src-tauri/target/release/authdesk"
 DESKTOP_FILE="${SCRIPT_DIR}/${APP_ID}.desktop"
@@ -22,13 +34,34 @@ SVG_ICON="${REPO_ROOT}/src/assets/brand/authdesk-icon-color.svg"
 DIST_DIR="${REPO_ROOT}/dist-flatpak"
 BUNDLE_PATH="${DIST_DIR}/AuthDesk-${APP_VERSION}-${ARCH}.flatpak"
 
-HOST_LIBS=(
-  "/usr/lib/libayatana-appindicator3.so.1"
-  "/usr/lib/libayatana-ido3-0.4.so.0"
-  "/usr/lib/libayatana-indicator3.so.7"
-  "/usr/lib/libdbusmenu-glib.so.4"
-  "/usr/lib/libdbusmenu-gtk3.so.4"
+REQUIRED_LIB_SONAMES=(
+  "libayatana-appindicator3.so.1"
+  "libdbusmenu-glib.so.4"
+  "libdbusmenu-gtk3.so.4"
 )
+
+resolve_host_lib() {
+  local soname="$1"
+  local candidate=""
+
+  if command -v ldconfig >/dev/null 2>&1; then
+    candidate="$(ldconfig -p 2>/dev/null | awk -v lib="${soname}" '$1 == lib {print $NF; exit}')"
+    if [[ -n "${candidate}" && -e "${candidate}" ]]; then
+      printf '%s\n' "${candidate}"
+      return 0
+    fi
+  fi
+
+  local dir
+  for dir in /usr/lib /usr/lib64 /usr/lib/*-linux-gnu /lib /lib64 /lib/*-linux-gnu; do
+    if [[ -e "${dir}/${soname}" ]]; then
+      printf '%s\n' "${dir}/${soname}"
+      return 0
+    fi
+  done
+
+  return 1
+}
 
 if ! command -v flatpak >/dev/null 2>&1; then
   echo "Error: 'flatpak' CLI not found in PATH." >&2
@@ -54,15 +87,21 @@ for required_file in "${DESKTOP_FILE}" "${METAINFO_FILE}" "${ICON_32}" "${ICON_1
   fi
 done
 
-for lib_path in "${HOST_LIBS[@]}"; do
-  if [[ ! -e "${lib_path}" ]]; then
-    echo "Error: Required host shared library not found: ${lib_path}" >&2
+HOST_LIBS=()
+for soname in "${REQUIRED_LIB_SONAMES[@]}"; do
+  if ! resolved_lib="$(resolve_host_lib "${soname}")"; then
+    echo "Error: Required host shared library '${soname}' not found via ldconfig or /usr/lib{,64,/*-linux-gnu}." >&2
     exit 1
   fi
+  HOST_LIBS+=("${resolved_lib}")
 done
 
 if command -v desktop-file-validate >/dev/null 2>&1; then
   desktop-file-validate "${DESKTOP_FILE}"
+fi
+
+if command -v appstreamcli >/dev/null 2>&1; then
+  appstreamcli validate --no-net "${METAINFO_FILE}"
 fi
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/authdesk-flatpak.XXXXXX")"
@@ -109,7 +148,6 @@ flatpak build-finish "${BUILD_DIR}" \
   --device=dri \
   --talk-name=org.freedesktop.secrets \
   --talk-name=org.kde.StatusNotifierWatcher \
-  --talk-name=org.freedesktop.portal.Background \
   --talk-name=org.freedesktop.ScreenSaver \
   --talk-name=org.kde.screensaver \
   --system-talk-name=org.freedesktop.login1 \

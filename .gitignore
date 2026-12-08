@@ -11,8 +11,10 @@ target/
 
 # Flatpak packaging output & staging
 dist-flatpak/
+.flatpak-builder/
 packaging/flatpak/build-dir/
 packaging/flatpak/.build/
+packaging/flatpak/repo/
 
 # Logs and environment
 *.log

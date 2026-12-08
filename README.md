@@ -21,13 +21,13 @@
 - **Three Authentication Modes**:
   1. **Master Password**: Full Argon2id KDF protection (`init_vault` / `unlock_vault`), with support for adding, changing, or removing the master password in Settings.
   2. **OS-Keyring-Backed 6-Digit PIN**: Combines a 256-bit random `DeviceKey` stored in the Linux Secret Service (`libsecret` / GNOME Keyring / KDE Wallet) with Argon2id (`derive_pin_kek`) and an in-memory 5-attempt lockout (which deletes `pin-blob` when backed by a Master Password, or locks out PIN entry for the active session in Passwordless + PIN mode). *(Threat-model note: Secret Service access relies on your unlocked desktop login session rather than hardware/TPM isolation.)*
-  3. **Passwordless Mode**: Convenience mode for single-user desktop sessions storing `passwordless-mk` in the OS Keyring with an internal key fallback. Vault locking is enabled only when a Master Password or 6-digit PIN is configured; in Passwordless + PIN mode, 5 failed PIN attempts lock out PIN entry for the active session without auto-unlocking the vault.
+  3. **Passwordless Mode**: Convenience mode for single-user desktop sessions requiring the OS Secret Service keyring (`passwordless-mk`) with no static fallback key. Vault locking is enabled only when a Master Password or 6-digit PIN is configured; in Passwordless + PIN mode, 5 failed PIN attempts lock out PIN entry for the active session without auto-unlocking the vault.
 - **RFC 6238 TOTP Engine & Account Organization**: Supports `SHA-1`, `SHA-256`, and `SHA-512`, `6` or `8` digits, configurable periods (`5s`–`300s` in `5s` steps via UI, default `30s`), single-line continuous tabular code display (`123456` / `12345678`), code masking toggle, live circular countdown rings, full account CRUD with `otpauth://totp/` URI paste auto-fill, favorite pinning (`★`), category chips/filtering, duplicate detection, and manual/keyboard reordering.
 - **Universal Importer, Google Authenticator Migration & Encrypted Backups**: Supports drag-and-drop, file picker, and `Ctrl+V` QR image paste across **Google Authenticator** (`otpauth-migration://` QR/URI), **Aegis**, **2FAS**, **Bitwarden** (JSON/CSV), **Ente Auth**, and generic JSON/CSV exports, plus a built-in **Microsoft Authenticator** migration guide, secret-free staging preview (`AppState.staged_import`), multi-batch SVG QR export (`<= 10` accounts per batch), and password-encrypted `.enc` vault backup/restore.
 - **Dual Window Modes & Local Typography**:
   - **Popup Mode** (default, three presets: Compact `380x500`, Medium `440x580`, Large `520x660`, configurable taskbar visibility, positioned on the active cursor monitor via `work_area()` on X11 or centered on Wayland) and **Normal Window Mode** (persisted size defaulting to `640x680`, optional native titlebar/borders, quick top-bar mode switch and minimize).
   - Bundled offline `.woff2` fonts (`Inter` for UI, `JetBrains Mono` for TOTP codes), `lucide-react` (`strokeWidth=1.75`) iconography, bilingual localization (`ES` default / `EN`), and three solid surface themes (`Dark`, `Light`, `Coffee`) inside a responsive window shell.
-- **Timers, Desktop Integration & CI Packaging**: Configurable inactivity auto-lock (default `5m`; options `Never`, `1m`, `5m`, `15m`, `30m`), configurable conditional clipboard auto-clear (default `30s`; options `10s`, `30s`, `60s`, `Never`), `hide_on_copy` defaulting to `true`, single-instance `--toggle` / `--hidden` CLI flags, system tray integration (`Mostrar AuthDesk`, `Bloquear`, `Salir`), global `Ctrl+Alt+A` toggle with OS error propagation, and GitHub Actions CI + Linux release workflows (`.deb`, `.rpm`, `.AppImage`, standalone binary, and `SHA256SUMS`).
+- **Timers & Desktop Integration**: Configurable inactivity auto-lock (default `5m`; options `Never`, `1m`, `5m`, `15m`, `30m`), configurable conditional clipboard auto-clear (default `30s`; options `10s`, `30s`, `60s`, `Never`), `hide_on_copy` defaulting to `true`, single-instance `--toggle` / `--hidden` CLI flags, system tray integration (`Mostrar AuthDesk`, `Bloquear`, `Salir`), global `Ctrl+Alt+A` toggle with Wayland/X11 diagnostics, and local packaging for `.deb`, `.rpm`, `.AppImage`, standalone binary, and hardened Flatpak bundles.
 
 ---
 
@@ -40,10 +40,11 @@
 - [x] **Milestone 4 — Account Management & UI Polish**: Full CRUD, `otpauth://totp/` URI paste auto-fill in the account modal, account reordering, duplicate detection, draggable undecorated shell, three themes (`Dark`, `Light`, `Coffee`), bilingual UI (`ES` / `EN`), bundled local `.woff2` fonts, and `lucide-react` iconography.
 - [x] **Milestone 5 — Google Authenticator Migration (Import & Export)**: `src-tauri/src/otp/migration.rs` (Google Authenticator protobuf v1 wire codec, `otpauth://totp/` parser, `rqrr` + `image` PNG/JPEG/WebP QR decoding, `qrcode` multi-batch SVG export <= 10 accounts/batch), zero-secret-leak `AppState` preview/confirm/cancel staging, and re-authenticated export / import UI in `SettingsModal.tsx` with a quick trigger in `AccountFormModal.tsx`.
 - [x] **Milestone 6 — Desktop Integration & IPC Alignment**: System tray (`Mostrar AuthDesk`, `Bloquear`, `Salir`), `--hidden` autostart, `Ctrl+Alt+A` global shortcut, and synchronized 35-command Tauri IPC & DTO contract across `lib.rs`, `models.rs`, and the frontend (see [PROJECT.md](PROJECT.md)).
-- [x] **Milestone 7 — Hardening & CI/CD Release Packaging**: `WindowSettingsDto::default().hide_on_copy = true`, `env_logger` removed, dead legacy Unix-socket single-instance code/tests removed, global shortcut error propagation (`Result<(), String>`), and `.github/workflows/ci.yml` + `.github/workflows/release.yml` for automated `.deb`, `.rpm`, `.AppImage`, standalone binary, and `SHA256SUMS` releases.
-- [ ] **Milestone 8 — Windows Multiplatform & Extended Linux Packaging (Multiplataforma Windows y Empaquetado Linux Extendido)**:
-  - Native Windows desktop support: WebView2 runtime integration, `.msi` / NSIS `.exe` installers, tray/autostart/global shortcut support, `%APPDATA%` vault path resolution, and a `windows-latest` CI build matrix.
-  - Extended Linux packaging: Flatpak (`com.rod.authdesk` offline bundle & manifest), Snap (`snapcraft.yaml`), Arch Linux AUR (`PKGBUILD` / `authdesk-bin`), and Nix Flake (`flake.nix`).
+- [x] **Milestone 7 — Hardening & Release Packaging**: `WindowSettingsDto::default().hide_on_copy = true`, `env_logger` removed, dead legacy Unix-socket single-instance code/tests removed, global shortcut error propagation (`Result<(), String>`), and hardened Linux packaging.
+- [x] **Milestone 8a — Flatpak Offline Hardened Package (`com.rod.authdesk`)**: Precompiled bundle script (`build-flatpak.sh`), AppStream metadata, desktop entry (`StartupWMClass=com.rod.authdesk`), scalable SVG + PNG icons, and `org.gnome.Platform//51` sandbox isolation.
+- [ ] **Milestone 8b — Windows Multiplatform & Remaining Linux Packaging**:
+  - Native Windows desktop support: WebView2 runtime integration, `.msi` / NSIS `.exe` installers, tray/autostart/global shortcut support, `%APPDATA%` vault path resolution, and Windows CI build matrix.
+  - Remaining Linux packaging: Snap (`snapcraft.yaml`), Arch Linux AUR (`PKGBUILD` / `authdesk-bin`), and Nix Flake (`flake.nix`).
 
 ---
 
@@ -93,7 +94,7 @@ sudo apt update && sudo apt install -y \
   cargo
 ```
 
-> When building `.rpm` or `.AppImage` release bundles on Ubuntu/Debian (matching `.github/workflows/release.yml`), also install `rpm`, `xdg-utils`, and `libfuse2t64` (or `libfuse2` on older releases).
+> When building `.rpm` or `.AppImage` release bundles on Ubuntu/Debian, also install `rpm`, `xdg-utils`, and `libfuse2t64` (or `libfuse2` on older releases).
 
 ### Fedora / RHEL / Ultramarine (`dnf`)
 
@@ -171,8 +172,6 @@ Generated artifacts are written to `src-tauri/target/release/` and `src-tauri/ta
 - **Universal Linux**: `src-tauri/target/release/bundle/appimage/AuthDesk_0.3.0_amd64.AppImage`
 - **Standalone Binary**: `src-tauri/target/release/authdesk`
 
-GitHub Actions (`.github/workflows/release.yml`) publishes all four artifacts alongside `SHA256SUMS` on `v*` tag pushes and manual `workflow_dispatch` triggers (`sha256sum -c SHA256SUMS`).
-
 ### Installing the Built Package
 
 > Build first with `npm run tauri build -- --no-bundle` (standalone binary) or `npm run tauri build` (`.deb` / `.rpm` / `.AppImage`).
@@ -204,7 +203,7 @@ AuthDesk includes a hardened Flatpak configuration (`com.rod.authdesk`) targetin
    ```bash
    ./packaging/flatpak/build-flatpak.sh
    ```
-   This packages `src-tauri/target/release/authdesk`, PNG + scalable SVG icons, desktop metadata (`StartupWMClass=com.rod.authdesk`), and the Ayatana/dbusmenu tray libraries into `dist-flatpak/AuthDesk-0.3.0-x86_64.flatpak`.
+   This packages `src-tauri/target/release/authdesk`, PNG + scalable SVG icons, desktop metadata (`StartupWMClass=com.rod.authdesk`), and the host tray libraries (`libayatana-appindicator3.so.1`, `libdbusmenu-glib.so.4`, `libdbusmenu-gtk3.so.4`, resolved dynamically via `ldconfig` / `/usr/lib*`) into `dist-flatpak/AuthDesk-0.3.0-x86_64.flatpak`. (`packaging/flatpak/com.rod.authdesk.yml` is provided as a template for source-based `flatpak-builder` builds once upstream digests and offline Cargo/npm source manifests are generated.)
 
 2. **Install and run**:
    ```bash
@@ -215,12 +214,9 @@ AuthDesk includes a hardened Flatpak configuration (`com.rod.authdesk`) targetin
 
 3. **Sandbox Permissions & Behavior**:
    - **Zero network & zero host filesystem access**: No `--share=network`, no `--filesystem=home`, and no `--filesystem=host` are granted. Vault and settings stay isolated under `~/.var/app/com.rod.authdesk/`.
-   - **Required desktop integration buses**: `--share=ipc`, `--socket=wayland`, `--socket=fallback-x11`, `--device=dri`, session bus `--talk-name` for `org.freedesktop.secrets` (Keyring / KWallet), `org.kde.StatusNotifierWatcher` (system tray), `org.freedesktop.portal.Background` (autostart), `org.freedesktop.ScreenSaver` / `org.kde.screensaver`, and system bus `--system-talk-name=org.freedesktop.login1` (lock-on-screen-lock).
-   - **Autostart**: Inside Flatpak, AuthDesk delegates login autostart to `org.freedesktop.portal.Background` (`flatpak-portal`) rather than writing directly to `~/.config/autostart/`.
-   - **KDE Wayland Global Shortcut**: Wayland compositors block background apps from grabbing global shortcuts directly. In **System Settings → Keyboard → Shortcuts → Add New → Command**, bind `Ctrl+Alt+A` to:
-     ```bash
-     flatpak run com.rod.authdesk --toggle
-     ```
+   - **Required desktop integration buses**: `--share=ipc`, `--socket=wayland`, `--socket=fallback-x11`, `--device=dri`, session bus `--talk-name` for `org.freedesktop.secrets` (Keyring / KWallet), `org.kde.StatusNotifierWatcher` (system tray), `org.freedesktop.ScreenSaver` / `org.kde.screensaver`, and system bus `--system-talk-name=org.freedesktop.login1` (lock-on-screen-lock).
+   - **Autostart**: Inside Flatpak, AuthDesk delegates login autostart to `org.freedesktop.portal.Desktop` (`RequestBackground`, permitted by default in Flatpak) rather than writing directly to `~/.config/autostart/`.
+   - **Wayland Global Shortcut**: See [Section 5](#5-keyboard-shortcuts--wayland--x11-setup) for configuring `flatpak run com.rod.authdesk --toggle` in KDE/compositor shortcuts.
 
 ### Verification & Tests
 
@@ -244,7 +240,7 @@ cargo check --release --manifest-path src-tauri/Cargo.toml
 | `Ctrl+N` | Open Add Account modal |
 | `Ctrl+L` | Lock vault (when lockable via Master Password or PIN) |
 | `↑` / `↓` | Navigate accounts in the list |
-| `Alt+↑` / `Alt+↓` | Reorder selected account up or down (when search filter is empty) |
+| `Alt+↑` / `Alt+↓` | Reorder selected account up or down (when no search query, Favorites filter, or category filter is active) |
 | `Enter` | Copy selected TOTP code to clipboard (auto-clears after 30s by default; hides window when `Hide on copy` is enabled) |
 | `Escape` | Close Settings/Add/Edit/Delete modals (clearing staged imports and exported QR batches), or hide the palette window |
 
@@ -256,6 +252,8 @@ cargo check --release --manifest-path src-tauri/Cargo.toml
 
 - **Vault Path**: `$XDG_DATA_HOME/authdesk/vault.enc` or `~/.local/share/authdesk/vault.enc` (`0600` file permissions, `0700` directory permissions).
 - **Backup Path**: `~/.local/share/authdesk/vault.enc.bak` (`0600` file permissions, rotated before every atomic write).
+- **Settings Path**: `$XDG_CONFIG_HOME/authdesk/settings.json` or `~/.config/authdesk/settings.json` (`0600` file permissions, `0700` directory permissions).
+- **Flatpak Sandbox Paths**: `~/.var/app/com.rod.authdesk/data/authdesk/vault.enc` (and `vault.enc.bak`) and `~/.var/app/com.rod.authdesk/config/authdesk/settings.json`.
 - **OS Keyring Service**: `authdesk` (entries: `device-key`, `pin-blob`, `passwordless-mk`).
 
 See [PROJECT.md](PROJECT.md) for the complete technical architecture, envelope schema, IPC contracts, and security boundaries.

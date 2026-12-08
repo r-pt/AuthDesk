@@ -1,3 +1,12 @@
+# Flatpak Builder source-build template for CI / Flathub.
+# For local offline bundle generation from a compiled release binary, run:
+#   ./packaging/flatpak/build-flatpak.sh
+#
+# Before running `flatpak-builder` with this manifest:
+#   1. Populate the upstream `sha256` digest on `libayatana-appindicator`.
+#   2. Generate offline dependency manifests (`generated-sources-node.json` via
+#      `flatpak-node-generator` and `generated-sources-cargo.json` via
+#      `flatpak-cargo-generator`) and include them in `authdesk.sources`.
 id: com.rod.authdesk
 runtime: org.gnome.Platform
 runtime-version: '51'
@@ -14,7 +23,6 @@ finish-args:
   - --device=dri
   - --talk-name=org.freedesktop.secrets
   - --talk-name=org.kde.StatusNotifierWatcher
-  - --talk-name=org.freedesktop.portal.Background
   - --talk-name=org.freedesktop.ScreenSaver
   - --talk-name=org.kde.screensaver
   - --system-talk-name=org.freedesktop.login1
@@ -34,20 +42,6 @@ modules:
         url: https://launchpad.net/libdbusmenu/16.04/16.04.0/+download/libdbusmenu-16.04.0.tar.gz
         sha256: b9cc4a2acd74509435892823607d966d424bd9ad5d0b00938f27240a1bfa878a
 
-  - name: libayatana-ido
-    buildsystem: cmake-ninja
-    sources:
-      - type: archive
-        url: https://github.com/AyatanaIndicators/ayatana-ido/archive/refs/tags/0.10.4.tar.gz
-        sha256: 0000000000000000000000000000000000000000000000000000000000000000
-
-  - name: libayatana-indicator
-    buildsystem: cmake-ninja
-    sources:
-      - type: archive
-        url: https://github.com/AyatanaIndicators/libayatana-indicator/archive/refs/tags/0.9.4.tar.gz
-        sha256: 0000000000000000000000000000000000000000000000000000000000000000
-
   - name: libayatana-appindicator
     buildsystem: cmake-ninja
     config-opts:
@@ -57,7 +51,7 @@ modules:
     sources:
       - type: archive
         url: https://github.com/AyatanaIndicators/libayatana-appindicator/archive/refs/tags/0.5.94.tar.gz
-        sha256: 0000000000000000000000000000000000000000000000000000000000000000
+        # Template placeholder: replace with verified upstream tarball sha256 before running flatpak-builder.
 
   - name: authdesk
     buildsystem: simple
@@ -81,3 +75,4 @@ modules:
     sources:
       - type: dir
         path: ../..
+      # Add generated-sources-node.json and generated-sources-cargo.json here for offline flatpak-builder builds.
