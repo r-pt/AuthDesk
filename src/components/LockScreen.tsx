@@ -28,6 +28,7 @@ interface LockScreenProps {
   normalDecorations?: boolean;
   onToggleWindowMode?: () => void;
   onMinimizeWindow?: () => void;
+  onVaultStatusChanged?: () => void;
   theme: ThemeMode;
   lang: Language;
   onCycleTheme: () => void;
@@ -46,6 +47,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   windowMode = "popup",
   onToggleWindowMode,
   onMinimizeWindow,
+  onVaultStatusChanged,
   theme,
   lang,
   onCycleTheme,
@@ -160,6 +162,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
             accountCount={accountCount}
             initialAttemptsRemaining={pinAttemptsRemaining ?? null}
             onSuccess={onSuccess}
+            onVaultStatusChanged={onVaultStatusChanged}
             onSwitchToPassword={passwordless ? undefined : () => setUsePinMode(false)}
           />
         ) : (

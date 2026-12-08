@@ -21,11 +21,17 @@ export const UnlockVaultView: React.FC<UnlockVaultViewProps> = ({
   const [hasError, setHasError] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const t = getTranslation(lang);
 
   useEffect(() => {
     inputRef.current?.focus();
+    return () => {
+      if (focusTimerRef.current !== null) {
+        clearTimeout(focusTimerRef.current);
+      }
+    };
   }, []);
 
   const handleSubmit = async (e: React.SyntheticEvent) => {
@@ -45,7 +51,10 @@ export const UnlockVaultView: React.FC<UnlockVaultViewProps> = ({
       setErrorMessage(t.invalidPassword);
       setPassword("");
       setIsUnlocking(false);
-      setTimeout(() => inputRef.current?.focus(), 50);
+      if (focusTimerRef.current !== null) {
+        clearTimeout(focusTimerRef.current);
+      }
+      focusTimerRef.current = setTimeout(() => inputRef.current?.focus(), 50);
     }
   };
 

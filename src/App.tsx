@@ -1,5 +1,5 @@
 // [ENC-HEX::727074:67616d:726f64]
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { PaletteView } from "./components/PaletteView";
 import { LockScreen } from "./components/LockScreen";
 import { useAutoLock } from "./hooks/useAutoLock";
@@ -20,6 +20,9 @@ const THEMES: ThemeMode[] = ["dark", "light", "coffee"];
 
 export const App: React.FC = () => {
   const [appSettings, setAppSettings] = useState<AppSettingsDto>(DEFAULT_APP_SETTINGS);
+  const appSettingsRef = useRef<AppSettingsDto>(appSettings);
+  appSettingsRef.current = appSettings;
+
   const [vaultStatus, setVaultStatus] = useState<VaultStatusDto | null>(null);
   const [resetBackupNotice, setResetBackupNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -43,10 +46,6 @@ export const App: React.FC = () => {
       console.error("Failed to load app settings", e);
     }
   }, []);
-
-  useEffect(() => {
-    void loadAppSettings();
-  }, [loadAppSettings]);
 
   const updateAppSettings = useCallback(
     async (next: AppSettingsDto): Promise<AppSettingsDto> => {
@@ -86,37 +85,37 @@ export const App: React.FC = () => {
   }, []);
 
   const cycleTheme = useCallback(() => {
-    setAppSettings((prev) => {
-      const nextTheme =
-        THEMES[(THEMES.indexOf(prev.appearance.theme) + 1) % THEMES.length];
-      const updated: AppSettingsDto = {
-        ...prev,
-        appearance: {
-          ...prev.appearance,
-          theme: nextTheme,
-        },
-      };
-      void updateAppSettings(updated).catch((err) => {
-        console.error("Failed to persist theme", err);
-      });
-      return updated;
+    const prev = appSettingsRef.current;
+    const nextTheme =
+      THEMES[(THEMES.indexOf(prev.appearance.theme) + 1) % THEMES.length];
+    const updated: AppSettingsDto = {
+      ...prev,
+      appearance: {
+        ...prev.appearance,
+        theme: nextTheme,
+      },
+    };
+    setAppSettings(updated);
+    void updateAppSettings(updated).catch((err) => {
+      console.error("Failed to persist theme", err);
+      setAppSettings(prev);
     });
   }, [updateAppSettings]);
 
   const toggleLang = useCallback(() => {
-    setAppSettings((prev) => {
-      const nextLang: Language = prev.appearance.lang === "es" ? "en" : "es";
-      const updated: AppSettingsDto = {
-        ...prev,
-        appearance: {
-          ...prev.appearance,
-          lang: nextLang,
-        },
-      };
-      void updateAppSettings(updated).catch((err) => {
-        console.error("Failed to persist language", err);
-      });
-      return updated;
+    const prev = appSettingsRef.current;
+    const nextLang: Language = prev.appearance.lang === "es" ? "en" : "es";
+    const updated: AppSettingsDto = {
+      ...prev,
+      appearance: {
+        ...prev.appearance,
+        lang: nextLang,
+      },
+    };
+    setAppSettings(updated);
+    void updateAppSettings(updated).catch((err) => {
+      console.error("Failed to persist language", err);
+      setAppSettings(prev);
     });
   }, [updateAppSettings]);
 
@@ -135,13 +134,16 @@ export const App: React.FC = () => {
         pin_attempts_remaining: null,
         passwordless: false,
       });
-    } finally {
-      setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void refreshVaultStatus();
+    let cancelled = false;
+    Promise.all([loadAppSettings(), refreshVaultStatus()]).finally(() => {
+      if (!cancelled) {
+        setLoading(false);
+      }
+    });
 
     window.addEventListener("focus", refreshVaultStatus);
 
@@ -154,16 +156,34 @@ export const App: React.FC = () => {
         const webviewModule = await import("@tauri-apps/api/webviewWindow");
         if (webviewModule.getCurrentWebviewWindow) {
           const win = webviewModule.getCurrentWebviewWindow();
-          unlistenFocus = await win.listen("tauri://focus", refreshVaultStatus);
-          unlistenStatus = await win.listen("vault-status-changed", refreshVaultStatus);
-          unlistenSettings = await win.listen("app-settings-changed", () => {
+          const uFocus = await win.listen("tauri://focus", refreshVaultStatus);
+          if (cancelled) {
+            uFocus();
+          } else {
+            unlistenFocus = uFocus;
+          }
+
+          const uStatus = await win.listen("vault-status-changed", refreshVaultStatus);
+          if (cancelled) {
+            uStatus();
+          } else {
+            unlistenStatus = uStatus;
+          }
+
+          const uSettings = await win.listen("app-settings-changed", () => {
             void loadAppSettings();
           });
+          if (cancelled) {
+            uSettings();
+          } else {
+            unlistenSettings = uSettings;
+          }
         }
       } catch {}
     })();
 
     return () => {
+      cancelled = true;
       window.removeEventListener("focus", refreshVaultStatus);
       if (unlistenFocus) unlistenFocus();
       if (unlistenStatus) unlistenStatus();
@@ -200,6 +220,10 @@ export const App: React.FC = () => {
   const lang = appSettings.appearance.lang;
   const windowMode = normalizeWindowMode(appSettings.window.mode);
 
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+
   return (
     <div
       className="palette-container"
@@ -224,6 +248,7 @@ export const App: React.FC = () => {
           normalDecorations={appSettings.window.normal_decorations}
           onToggleWindowMode={handleToggleWindowMode}
           onMinimizeWindow={handleMinimizeWindow}
+          onVaultStatusChanged={refreshVaultStatus}
           theme={theme}
           lang={lang}
           onCycleTheme={cycleTheme}

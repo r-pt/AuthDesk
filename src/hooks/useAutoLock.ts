@@ -22,6 +22,7 @@ export function useAutoLock({ enabled }: UseAutoLockOptions) {
       return;
     }
 
+    let cancelled = false;
     lastReportRef.current = Date.now();
     void reportActivity();
 
@@ -43,12 +44,18 @@ export function useAutoLock({ enabled }: UseAutoLockOptions) {
         const webviewModule = await import("@tauri-apps/api/webviewWindow");
         if (webviewModule.getCurrentWebviewWindow) {
           const win = webviewModule.getCurrentWebviewWindow();
-          unlistenTauriFocus = await win.listen("tauri://focus", handleActivity);
+          const unlisten = await win.listen("tauri://focus", handleActivity);
+          if (cancelled) {
+            unlisten();
+          } else {
+            unlistenTauriFocus = unlisten;
+          }
         }
       } catch {}
     })();
 
     return () => {
+      cancelled = true;
       events.forEach((ev) => window.removeEventListener(ev, handleActivity));
       window.removeEventListener("focus", handleActivity);
       if (unlistenTauriFocus) {

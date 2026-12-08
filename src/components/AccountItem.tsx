@@ -58,6 +58,7 @@ export const AccountItem: React.FC<AccountItemProps> = ({
       onKeyDown={(e: React.KeyboardEvent<HTMLDivElement>) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
+          e.stopPropagation();
           onSelect();
           onCopy();
         }

@@ -231,6 +231,12 @@ export const PaletteView: React.FC<PaletteViewProps> = ({
   }, [searchQuery, activeFilter]);
 
   useEffect(() => {
+    setSelectedIndex((prev) =>
+      filteredAccounts.length === 0 ? 0 : Math.min(prev, filteredAccounts.length - 1)
+    );
+  }, [filteredAccounts.length]);
+
+  useEffect(() => {
     const handleFocus = () => {
       if (isModalActiveRef.current) {
         return;
@@ -266,7 +272,13 @@ export const PaletteView: React.FC<PaletteViewProps> = ({
       return;
     }
 
-    await copyCode(code);
+    setActionFeedback(null);
+    try {
+      await copyCode(code);
+    } catch (err) {
+      setActionFeedback({ message: String(err), type: "error" });
+      return;
+    }
     if (hideOnCopy) {
       await hideWindow();
     }
@@ -287,13 +299,16 @@ export const PaletteView: React.FC<PaletteViewProps> = ({
     if (
       fromIndex < 0 ||
       toIndex < 0 ||
-      fromIndex >= filteredAccounts.length ||
-      toIndex >= filteredAccounts.length
+      fromIndex >= sortedAccounts.length ||
+      toIndex >= sortedAccounts.length
     ) {
       return;
     }
+    if (Boolean(sortedAccounts[fromIndex]?.favorite) !== Boolean(sortedAccounts[toIndex]?.favorite)) {
+      return;
+    }
 
-    const updated = [...filteredAccounts];
+    const updated = [...sortedAccounts];
     const [moved] = updated.splice(fromIndex, 1);
     updated.splice(toIndex, 0, moved);
     setSelectedIndex(toIndex);
@@ -359,6 +374,14 @@ export const PaletteView: React.FC<PaletteViewProps> = ({
             : 0
         );
       } else if (e.key === "Enter") {
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          target !== searchInputRef.current &&
+          target.closest('button, a, select, input, textarea, [role="button"]')
+        ) {
+          return;
+        }
         e.preventDefault();
         if (filteredAccounts[selectedIndex]) {
           await copyAndHide(filteredAccounts[selectedIndex].code);
@@ -539,25 +562,35 @@ export const PaletteView: React.FC<PaletteViewProps> = ({
             {t.emptyAccounts}
           </div>
         ) : (
-          filteredAccounts.map((acc, index) => (
-            <AccountItem
-              key={acc.id}
-              account={acc}
-              isSelected={index === selectedIndex}
-              maskCodes={maskCodes}
-              isFirst={index === 0}
-              isLast={index === filteredAccounts.length - 1}
-              canReorder={canReorder}
-              favoriteTitle={acc.favorite ? t.unpinFavoriteAction : t.pinFavoriteAction}
-              onSelect={() => setSelectedIndex(index)}
-              onCopy={() => copyAndHide(acc.code)}
-              onToggleFavorite={() => void handleToggleFavorite(acc.id)}
-              onEdit={() => setEditingAccount(acc)}
-              onDelete={() => setDeletingAccount(acc)}
-              onMoveUp={() => void handleMoveAccount(index, index - 1)}
-              onMoveDown={() => void handleMoveAccount(index, index + 1)}
-            />
-          ))
+          filteredAccounts.map((acc, index) => {
+            const canMoveUp =
+              canReorder &&
+              index > 0 &&
+              Boolean(filteredAccounts[index - 1]?.favorite) === Boolean(acc.favorite);
+            const canMoveDown =
+              canReorder &&
+              index < filteredAccounts.length - 1 &&
+              Boolean(filteredAccounts[index + 1]?.favorite) === Boolean(acc.favorite);
+            return (
+              <AccountItem
+                key={acc.id}
+                account={acc}
+                isSelected={index === selectedIndex}
+                maskCodes={maskCodes}
+                isFirst={!canMoveUp}
+                isLast={!canMoveDown}
+                canReorder={canReorder}
+                favoriteTitle={acc.favorite ? t.unpinFavoriteAction : t.pinFavoriteAction}
+                onSelect={() => setSelectedIndex(index)}
+                onCopy={() => copyAndHide(acc.code)}
+                onToggleFavorite={() => void handleToggleFavorite(acc.id)}
+                onEdit={() => setEditingAccount(acc)}
+                onDelete={() => setDeletingAccount(acc)}
+                onMoveUp={() => void handleMoveAccount(index, index - 1)}
+                onMoveDown={() => void handleMoveAccount(index, index + 1)}
+              />
+            );
+          })
         )}
       </div>
 

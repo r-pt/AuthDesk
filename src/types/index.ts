@@ -190,6 +190,13 @@ export interface EncryptedBackupExportDto {
   account_count: number;
 }
 
+export interface EncryptedBackupSaveResultDto {
+  saved: boolean;
+  path: string | null;
+  filename: string;
+  account_count: number;
+}
+
 export interface ResetVaultResultDto {
   backup_path: string | null;
 }

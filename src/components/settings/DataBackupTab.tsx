@@ -9,7 +9,7 @@ import {
   ImportConfirmResultDto,
   ExportQrBatchDto,
   ExportQrResultDto,
-  EncryptedBackupExportDto,
+  EncryptedBackupSaveResultDto,
   ResetVaultResultDto,
 } from "../../types";
 import {
@@ -32,6 +32,10 @@ interface DataBackupTabProps {
   onAccountsChanged: () => void;
   onCloseAfterReset: (backupPath: string | null) => void;
 }
+
+const MAX_IMPORT_FILES = 32;
+const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_ENC_BACKUP_BYTES = 16 * 1024 * 1024;
 
 export const DataBackupTab: React.FC<DataBackupTabProps> = ({
   lang,
@@ -136,6 +140,14 @@ export const DataBackupTab: React.FC<DataBackupTabProps> = ({
   const stageImportFileList = useCallback(
     async (files: File[]) => {
       if (files.length === 0) return;
+      if (files.length > MAX_IMPORT_FILES) {
+        setImportFeedback({ message: t.importTooManyFiles, type: "error" });
+        return;
+      }
+      if (files.some((file) => file.size > MAX_IMPORT_FILE_BYTES)) {
+        setImportFeedback({ message: t.importFileTooLarge, type: "error" });
+        return;
+      }
       setIsStagingImport(true);
       setImportFeedback(null);
       try {
@@ -168,7 +180,7 @@ export const DataBackupTab: React.FC<DataBackupTabProps> = ({
         setIsStagingImport(false);
       }
     },
-    [applyImportPreview, t.importReadFileError]
+    [applyImportPreview, t.importFileTooLarge, t.importReadFileError, t.importTooManyFiles]
   );
 
   useEffect(() => {
@@ -217,30 +229,26 @@ export const DataBackupTab: React.FC<DataBackupTabProps> = ({
 
     setIsExportingEnc(true);
     try {
-      const result = await invoke<EncryptedBackupExportDto>("export_encrypted_backup", {
+      const result = await invoke<EncryptedBackupSaveResultDto>("export_encrypted_backup_to_file", {
         currentCredential: requiresCredentialForExport ? exportBackupCredential : null,
         backupPassword: exportBackupPassword,
       });
 
-      const blob = new Blob([new Uint8Array(result.bytes)], {
-        type: "application/octet-stream",
-      });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = result.filename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      document.body.removeChild(anchor);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-
       setExportBackupCredential("");
       setExportBackupPassword("");
       setExportBackupConfirmPassword("");
+      if (!result.saved) {
+        setBackupFeedback({
+          message: t.backupExportCanceled,
+          type: "info",
+        });
+        return;
+      }
+
       setBackupFeedback({
         message: t.backupExportSuccess
           .replace("{count}", String(result.account_count))
-          .replace("{filename}", result.filename),
+          .replace("{filename}", result.path ?? result.filename),
         type: "success",
       });
     } catch (err) {
@@ -256,6 +264,10 @@ export const DataBackupTab: React.FC<DataBackupTabProps> = ({
     if (!file) return;
 
     setBackupFeedback(null);
+    if (file.size > MAX_ENC_BACKUP_BYTES) {
+      setBackupFeedback({ message: t.backupFileTooLarge, type: "error" });
+      return;
+    }
     try {
       const buffer = await file.arrayBuffer();
       setSelectedEncFile({

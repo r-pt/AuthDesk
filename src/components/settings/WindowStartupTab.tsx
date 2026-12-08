@@ -1,5 +1,5 @@
 // [ENC-B64::cnB0|Z2Ft|cm9k]
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getTranslation, Language } from "../../i18n";
 import {
@@ -36,9 +36,16 @@ export const WindowStartupTab: React.FC<WindowStartupTabProps> = ({
   const [isResettingSize, setIsResettingSize] = useState(false);
   const [copiedCommand, setCopiedCommand] = useState(false);
   const [feedback, setFeedback] = useState<SettingsFeedback | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     let mounted = true;
+
+    invoke<AppSettingsDto>("get_app_settings")
+      .then((fresh) => {
+        if (mounted) onSyncSettings(normalizeAppSettings(fresh));
+      })
+      .catch(() => {});
 
     invoke<AutostartStatusDto>("get_autostart_status")
       .then((status) => {
@@ -58,8 +65,11 @@ export const WindowStartupTab: React.FC<WindowStartupTabProps> = ({
 
     return () => {
       mounted = false;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
     };
-  }, []);
+  }, [onSyncSettings]);
 
   const currentWindowMode = normalizeWindowMode(appSettings.window.mode);
   const currentPopupSize = normalizePopupSize(appSettings.window.popup_size);
@@ -80,10 +90,14 @@ export const WindowStartupTab: React.FC<WindowStartupTabProps> = ({
   const updateWindowField = async (patch: Partial<AppSettingsDto["window"]>) => {
     setFeedback(null);
     try {
+      let baseSettings = appSettings;
+      try {
+        baseSettings = normalizeAppSettings(await invoke<AppSettingsDto>("get_app_settings"));
+      } catch {}
       await onUpdateSettings({
-        ...appSettings,
+        ...baseSettings,
         window: {
-          ...appSettings.window,
+          ...baseSettings.window,
           ...patch,
         },
       });
@@ -165,7 +179,10 @@ export const WindowStartupTab: React.FC<WindowStartupTabProps> = ({
         }
       }
       setCopiedCommand(true);
-      setTimeout(() => setCopiedCommand(false), 2000);
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => setCopiedCommand(false), 2000);
     } catch (err) {
       setFeedback({ message: String(err), type: "error" });
     }

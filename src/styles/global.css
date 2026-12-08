@@ -150,15 +150,34 @@ html, body {
 html.opaque-window,
 html.opaque-window body,
 html.opaque-window #root {
-  background: #242628 !important;
-  background-color: #242628 !important;
+  background: #2C2E33 !important;
+  background-color: #2C2E33 !important;
+}
+
+html.opaque-window[data-theme="light"],
+html.opaque-window[data-theme="light"] body,
+html.opaque-window[data-theme="light"] #root {
+  background: #F9FAFB !important;
+  background-color: #F9FAFB !important;
+}
+
+html.opaque-window[data-theme="coffee"],
+html.opaque-window[data-theme="coffee"] body,
+html.opaque-window[data-theme="coffee"] #root {
+  background: #282522 !important;
+  background-color: #282522 !important;
 }
 
 html.opaque-window .palette-container,
 html.opaque-window .settings-modal-backdrop,
-html.opaque-window .settings-modal-dialog {
+html.opaque-window .settings-modal-dialog,
+html.opaque-window .settings-overlay {
   border-radius: 0;
   box-shadow: none;
+}
+
+html.opaque-window .palette-container {
+  border: none;
 }
 
 .palette-container {
@@ -1632,6 +1651,12 @@ html.opaque-window .settings-modal-dialog {
   background: rgba(16, 185, 129, 0.14);
   border: 1px solid rgba(16, 185, 129, 0.32);
   color: #10b981;
+}
+
+.settings-feedback-banner.is-info {
+  background: var(--accent-soft);
+  border: 1px solid rgba(255, 200, 44, 0.32);
+  color: var(--accent);
 }
 
 .settings-feedback-icon {

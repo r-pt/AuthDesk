@@ -4,7 +4,7 @@ import { IconAlertTriangle, IconCheck, IconClose } from "../Icons";
 
 export interface SettingsFeedback {
   message: string;
-  type: "error" | "success";
+  type: "error" | "success" | "info";
 }
 
 interface SettingsFeedbackBannerProps {
@@ -21,7 +21,7 @@ export const SettingsFeedbackBanner: React.FC<SettingsFeedbackBannerProps> = ({
   autoClearMs = 5000,
 }) => {
   useEffect(() => {
-    if (!feedback || feedback.type !== "success" || autoClearMs <= 0) {
+    if (!feedback || feedback.type === "error" || autoClearMs <= 0) {
       return;
     }
     const timer = setTimeout(() => {
@@ -32,18 +32,23 @@ export const SettingsFeedbackBanner: React.FC<SettingsFeedbackBannerProps> = ({
 
   if (!feedback) return null;
 
+  const variantClass =
+    feedback.type === "error"
+      ? "is-error"
+      : feedback.type === "info"
+      ? "is-info"
+      : "is-success";
+
   return (
     <div
-      className={`settings-feedback-banner ${
-        feedback.type === "error" ? "is-error" : "is-success"
-      }`}
+      className={`settings-feedback-banner ${variantClass}`}
       role="alert"
     >
       <span className="settings-feedback-icon">
-        {feedback.type === "error" ? (
-          <IconAlertTriangle size={14} />
-        ) : (
+        {feedback.type === "success" ? (
           <IconCheck size={14} />
+        ) : (
+          <IconAlertTriangle size={14} />
         )}
       </span>
       <span className="settings-feedback-text">{feedback.message}</span>

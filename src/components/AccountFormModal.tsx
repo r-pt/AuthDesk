@@ -46,6 +46,7 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setErrorMessage(null);
+      setShowSecret(false);
       if (mode === "edit" && account) {
         setIssuer(account.issuer);
         setAccountName(account.account);
@@ -161,6 +162,11 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
       } else {
         setErrorMessage(t.base32InvalidChars);
       }
+      return;
+    }
+
+    if (!Number.isInteger(period) || period < 5 || period > 300) {
+      setErrorMessage(t.periodInvalid);
       return;
     }
 

@@ -8,6 +8,7 @@ interface PinKeypadViewProps {
   accountCount: number;
   initialAttemptsRemaining: number | null;
   onSuccess: () => void;
+  onVaultStatusChanged?: () => void;
   onSwitchToPassword?: () => void;
 }
 
@@ -16,6 +17,7 @@ export const PinKeypadView: React.FC<PinKeypadViewProps> = ({
   accountCount,
   initialAttemptsRemaining,
   onSuccess,
+  onVaultStatusChanged,
   onSwitchToPassword,
 }) => {
   const [pin, setPin] = useState("");
@@ -26,6 +28,10 @@ export const PinKeypadView: React.FC<PinKeypadViewProps> = ({
   );
   const t = getTranslation(lang);
   const isLockedOut = attemptsRemaining !== null && attemptsRemaining <= 0;
+
+  useEffect(() => {
+    setAttemptsRemaining(initialAttemptsRemaining);
+  }, [initialAttemptsRemaining]);
 
   const submitPin = useCallback(
     async (pinToSubmit: string) => {
@@ -49,13 +55,16 @@ export const PinKeypadView: React.FC<PinKeypadViewProps> = ({
             pin_enabled: boolean;
           }>("get_vault_status");
           setAttemptsRemaining(status.pin_attempts_remaining);
+          if (onVaultStatusChanged) {
+            onVaultStatusChanged();
+          }
           if (onSwitchToPassword && (!status.pin_enabled || status.pin_attempts_remaining === 0)) {
             onSwitchToPassword();
           }
         } catch {}
       }
     },
-    [isUnlocking, onSuccess, onSwitchToPassword]
+    [isUnlocking, onSuccess, onVaultStatusChanged, onSwitchToPassword]
   );
 
   const handleDigit = useCallback(
@@ -64,15 +73,15 @@ export const PinKeypadView: React.FC<PinKeypadViewProps> = ({
       const next = pin + digit;
       setPin(next);
       if (next.length === 6) {
-        submitPin(next);
+        void submitPin(next);
       }
     },
     [isUnlocking, isLockedOut, pin, submitPin]
   );
 
   const handleBackspace = useCallback(() => {
-    if (isUnlocking || pin.length === 0) return;
-    setPin((prev) => prev.slice(0, -1));
+    if (isUnlocking) return;
+    setPin((prev) => (prev.length > 0 ? prev.slice(0, -1) : prev));
   }, [isUnlocking]);
 
   const handleHide = useCallback(async () => {
@@ -92,7 +101,7 @@ export const PinKeypadView: React.FC<PinKeypadViewProps> = ({
         handleBackspace();
       } else if (e.key === "Escape") {
         e.preventDefault();
-        handleHide();
+        void handleHide();
       }
     };
 
@@ -134,6 +143,12 @@ export const PinKeypadView: React.FC<PinKeypadViewProps> = ({
         </div>
       )}
 
+      {isLockedOut && (
+        <div className="form-error-banner" style={{ marginBottom: "8px" }}>
+          {onSwitchToPassword ? t.pinLockedWarning : t.pinLockedPasswordlessWarning}
+        </div>
+      )}
+
       <div className="pin-keypad-grid">
         {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((num) => (
           <button
@@ -160,7 +175,7 @@ export const PinKeypadView: React.FC<PinKeypadViewProps> = ({
           className="pin-key-btn backspace-btn"
           disabled={isUnlocking || pin.length === 0}
           onClick={handleBackspace}
-          aria-label="Borrar"
+          aria-label="Backspace"
         >
           ⌫
         </button>
